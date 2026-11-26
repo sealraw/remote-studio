@@ -1,0 +1,21 @@
+[package]
+name = "ssh-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+app-db = { workspace = true }
+app-errors = { workspace = true }
+app-events = { workspace = true }
+credential-vault = { workspace = true }
+connection-manager = { workspace = true }
+russh = "0.65.4"
+tokio = { workspace = true }
+tracing = { workspace = true }
+async-trait = { workspace = true }
+secrecy = { workspace = true }
+tempfile = "3.23.0"
+getrandom = { version = "0.4.3", features = ["sys_rng"] }
+
+

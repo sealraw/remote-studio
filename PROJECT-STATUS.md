@@ -8,7 +8,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 |---|---|
 | 0 — Discovery & Architecture | DONE (control files + full docs tree, evidence in AGENT-LOG A-01…A-03) |
 | 1 — Foundation | DONE (P1-01…P1-06 complete; verification-report in docs/09-release) |
-| 2 — SSH | PLANNED |
+| 2 — SSH | IN PROGRESS (P2-01 DONE; P2-02 next) |
 | 3 — SFTP | PLANNED |
 | 4 — VNC | PLANNED |
 | 5 — RDP | PLANNED (evaluation-gated, D-005) |
@@ -18,7 +18,8 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | 9 — Optimization | PLANNED |
 | 10 — Release | PLANNED |
 
-**Phase 1 complete (P1-01…P1-06).** Highlights: remote-studio-core cdylib + 8 JNI exports (`nm -D` verified, arm64-v8a/x86_64), apps/android Kotlin Compose shell, debug APK 15.0 MB with both native ABIs, vault salt-persistence fix (D-015). 104/104 tests green; fmt + clippy clean. On-device runtime remains the only unverified axis (no device). Next: Phase 2 — SSH (P2-01).
+**Phase 1 complete (P1-01…P1-06).** Highlights: remote-studio-core cdylib + 8 JNI exports (`nm -D` verified, arm64-v8a/x86_64), apps/android Kotlin Compose shell, debug APK 15.0 MB with both native ABIs, vault salt-persistence fix (D-015). On-device runtime remains the only unverified axis (no device).
+**Phase 2 started (P2-01 DONE).** ssh-engine over russh 0.65 registered in EngineRegistry; real local sshd integration (D-011/D-016). 113/113 tests green; fmt + clippy clean. Next: P2-02 (ssh-auth: agent, keyboard-interactive, key management).
 
 ## Completed modules
 | Module | Evidence |
@@ -29,9 +30,10 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | settings-engine 0.1 (P1-02) | 19 tests: precedence, scope permission, validation, events, restart persistence |
 | credential-vault 0.1 (P1-03) | 23 tests: round-trip, tamper×3, swap-attack AAD, raw-DB plaintext scan, re-wrap, zeroize probe |
 | connection-manager 0.1 (P1-04) | 33 tests: profiles (HostSpec/DNS/IPv4), lifecycle incl. illegal-transition rejection, policy backoff+jitter, registry limits/concurrency, engine dispatch, store round-trip, manager end-to-end over file-backed DB |
+| ssh-engine 0.1 (P2-01) | 3 hostkey unit + 6 sshd integration tests: real password auth + TOFU record, wrong password → AuthFailed, changed key → HostKeyRejected, strict pin reject, dial refused → ConnectFailed (AGENT-LOG A-09) |
 
 ## In-progress modules
-None (P1-06 close-out next).
+None (P2-02 next).
 
 
 ## Blocked modules
@@ -42,10 +44,10 @@ None (P1-06 close-out next).
 | Real VNC server tests | No VNC server available locally | A minimal **real** RFB test server will be implemented as a test fixture (serving a genuine framebuffer) when Phase 4 starts — it is a protocol peer, not a mock of our client code. |
 
 ## Failed tests
-None (104/104 passing after P1-05: 3 app-errors, 7 app-events, 16 app-db, 19 settings-engine, 23 credential-vault, 33 connection-manager, 3 remote-studio-core).
+None (113/113 passing after P2-01: 3 app-errors, 7 app-events, 16 app-db, 19 settings-engine, 23 credential-vault, 33 connection-manager, 3 remote-studio-core, 9 ssh-engine).
 
 ## Known defects
 None known. (P1-05 found+fixed the vault salt-persistence bug, D-015.)
 
 ## Next milestone
-M6 — P2-01 ssh-engine core: russh 0.65 connect/auth/host-key pipeline against a real local sshd (D-011), registered into EngineRegistry; bridge grows profile/connect surface.
+M7 — P2-02 ssh-auth: SSH agent integration, keyboard-interactive, key management (gen/import/export/passphrase), pubkey-auth end-to-end test vs sshd.

@@ -1,6 +1,14 @@
 # CHANGELOG — Remote Studio
 
 
+## 2026-11-26 — P2-01: ssh-engine core
+- New crate `ssh-engine`: real SSH transport over russh 0.65 (D-004, aws-lc-rs). `SshEngine` implements `ProtocolEngine` for tag `ssh`: loads the profile, dials with a connect timeout, verifies the host key per policy, authenticates, parks the russh `Handle` for the P2-03 terminal engine, returns honest `AttemptOutcome` (Connected only after real key-check + auth success).
+- Host-key policies: TOFU records first-use keys into app-db `known_hosts` (real rows: fingerprint `SHA256:<b64>`, OpenSSH-format; raw key blob via ssh-encoding), fail-closed reject on changed key; strict compares the profile's pinned fingerprint. Unit tests 3/3.
+- Auth per AuthConfig: None → authenticate_none; Password → vault secret → authenticate_password; Key → vault PEM (+passphrase decrypt) → authenticate_publickey; Agent/KeyboardInteractive return honest InvalidInput until P2-02.
+- Integration tests (D-011, D-016): `SshdFixture` spawns a real `/usr/sbin/sshd` (root, standalone flags, dedicated per-fixture ed25519 host key, OS-assigned port, random per-run `rstest` password via chpasswd stdin). 6 tests green: password success + TOFU row verified, wrong password → AuthFailed, missing secret → NotFound (no auth sent), changed host key → HostKeyRejected, strict wrong pin → HostKeyRejected, dial refused → ConnectFailed.
+- Runtime wiring: `Runtime::init` registers `SshEngine` in the EngineRegistry (vault is now `Arc<Vault>` shared with the engine).
+- Gates: fmt clean, clippy `-D warnings` clean, `cargo test --workspace` → 113 passed (104 prior + 3 hostkey + 6 sshd integration).
+
 ## 2026-11-26 — P1-05: android shell + JNI bridge
 - `remote-studio-core` cdylib+rlib: `Runtime` wires Db + EventBus + SettingsEngine (5 real setting defs: font size, scrollback, cursor blink, keepalive interval, host-key policy) + Vault + EngineRegistry + SessionRegistry + ConnectionManager; host tests 3/3.
 - JNI bridge (`dev.remotestudio.core.CoreCore`, cfg-gated to android): nativeInit/nativeClose, coreVersion, settingsGet/settingsSet, vaultStatus/vaultUnlock, eventPump (pull-drain ≤64 events/call, D-014). 8 exports verified via `nm -D` on both cross-compiled .so.

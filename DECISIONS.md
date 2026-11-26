@@ -107,3 +107,9 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - **Selected:** `KeyProvider::kdf_salt()` (default `None`) + `PassphraseKeyProvider` override returning `Some(salt)`; `Vault::create` overwrites `header.kdf` with `kdf_params_from(salt)` before persisting. Unlock reads the salt back from the stored header (`VaultRepo::load_header` → base64 decode) — no side-channel salt storage.
 - **Consequences:** Cross-restart passphrase unlock works; soft providers keep `algorithm="none"`; header format unchanged (fields already existed). 23 vault tests stay green plus a new runtime unlock-across-reopen test path.
 - **Date:** 2026-11-26.
+
+## D-016 — sshd test fixture runs as root for password auth
+- **Context:** D-011 requires real sshd integration tests. Password auth reads /etc/shadow: a non-root sshd gets EACCES (strace-verified), so passwords can never validate when spawned as the unprivileged build user. Pubkey auth works unprivileged, but P2-01's AuthFailed test needs password rejection semantics.
+- **Selected:** SshdFixture spawns `/usr/sbin/sshd` via sudo (root), standalone flags: dedicated ed25519 host key, AuthorizedKeysFile + PidFile in a tempdir, PasswordAuthentication=yes, UsePAM=no, StrictModes=no, ListenAddress=127.0.0.1, OS-assigned port (TcpListener bind :0 probe). Test user `rstest` (created once via sudo useradd+chpasswd, password randomized per run) exercises password auth; authorized_keys with a generated client key exercises pubkey auth (P2-02).
+- **Consequences:** Tests need passwordless sudo (present in the build env); documented in build-guide. sshd child killed on drop; tempdir cleanup removes keys.
+- **Date:** 2026-11-26.

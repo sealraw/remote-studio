@@ -8,6 +8,7 @@ members = [
     "crates/credential-vault",
     "crates/remote-studio-core",
     "crates/settings-engine",
+    "crates/ssh-engine",
 ]
 
 [workspace.package]

@@ -18,7 +18,7 @@ pub struct Runtime {
     db: Db,
     bus: EventBus,
     settings: SettingsEngine,
-    vault: Vault,
+    vault: Arc<Vault>,
     manager: ConnectionManager,
 }
 
@@ -35,10 +35,14 @@ impl Runtime {
             bus.clone(),
             crate::settings_defs::builtin_defs(),
         )?;
-        let vault = Vault::new(db.clone(), bus.clone());
-        // P1 ships the loopback test transport only; real engines land with P2
-        // transports and register here at startup.
-        let engines = EngineRegistry::default();
+        let vault = Arc::new(Vault::new(db.clone(), bus.clone()));
+        // Real engines register here at startup; ssh-engine is the first
+        // (P2-01). Additional protocols register as their milestones land.
+        let mut engines = EngineRegistry::default();
+        engines.register(Arc::new(ssh_engine::SshEngine::new(
+            db.clone(),
+            vault.clone(),
+        )));
         let registry = connection_manager::SessionRegistry::new(bus.clone(), 0);
         let manager = ConnectionManager::new(
             db.clone(),

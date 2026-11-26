@@ -1,0 +1,212 @@
+//! Integration tests (D-011): real sshd on loopback, real russh client.
+//! Password auth via vault secret; TOFU into app-db known_hosts; honest
+//! failure mapping. Requires sudo (D-016) + /usr/sbin/sshd + ssh-keygen.
+
+use app_db::repo::known_hosts::KnownHostsRepo;
+use app_db::repo::WithDb;
+use app_errors::ErrorCode;
+use connection_manager::engine::{AttemptOutcome, ProtocolEngine};
+use connection_manager::profile::{
+    AuthConfig, ConnectionProfile, HostKeyPolicy, HostSpec, ProtocolType, SecurityConfig,
+    TimeoutConfig, TransportConfig,
+};
+use credential_vault::provider::PassphraseKeyProvider;
+use credential_vault::Vault;
+use secrecy::SecretString;
+use ssh_engine::{SshEngine, SshdFixture};
+use std::sync::Arc;
+
+fn test_profile(id: &str, port: u16, password_secret: Option<String>) -> ConnectionProfile {
+    ConnectionProfile::new(
+        id.to_string(),
+        "sshd loopback".to_string(),
+        HostSpec::parse("127.0.0.1").unwrap(),
+        port,
+        ProtocolType::Ssh,
+        match password_secret {
+            Some(s) => AuthConfig::Password { secret_id: s },
+            None => AuthConfig::Password {
+                secret_id: "missing".into(),
+            },
+        },
+        TransportConfig::Tcp,
+        SecurityConfig::default(),
+        TimeoutConfig::default(),
+    )
+    .unwrap()
+}
+
+struct World {
+    db: app_db::Db,
+    vault: Arc<Vault>,
+}
+
+fn world() -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let db = app_db::Db::open(dir.path().join("ws.db")).unwrap();
+    let vault = Arc::new(Vault::new(db.clone(), app_events::EventBus::new()));
+    let provider = PassphraseKeyProvider::new(SecretString::from("test-passphrase-2026")).unwrap();
+    vault.create(&provider).unwrap();
+    // Leak dir: tests are short-lived; keys/db must outlive assertions.
+    std::mem::forget(dir);
+    World { db, vault }
+}
+
+#[tokio::test]
+async fn password_auth_success_and_tofu_record() {
+    let sshd = SshdFixture::spawn().expect("sshd fixture");
+    let w = world();
+
+    let secret_id = w
+        .vault
+        .store("password", "sshd test", sshd.password.as_bytes())
+        .unwrap();
+    let profile = test_profile("p-ok", sshd.port, Some(secret_id));
+    connection_manager::profile_store::ProfileStore::new(w.db.clone())
+        .save(&profile)
+        .unwrap();
+
+    let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    let outcome = engine.attempt("p-ok").await;
+    assert_eq!(outcome, AttemptOutcome::Connected);
+
+    // TOFU recorded the host key row.
+    let repo = KnownHostsRepo::new(w.db.clone());
+    let row = repo
+        .find("127.0.0.1", sshd.port, "ssh-ed25519")
+        .unwrap()
+        .expect("tofu row");
+    assert!(row.fingerprint.starts_with("SHA256:"));
+    assert!(!row.public_key_blob.is_empty());
+    assert!(row.confirmed_at.is_some());
+
+    // Session parked for the terminal engine (P2-03).
+    assert_eq!(engine.session_count().await, 1);
+}
+
+#[tokio::test]
+async fn wrong_password_maps_to_auth_failed() {
+    let sshd = SshdFixture::spawn().expect("sshd fixture");
+    let w = world();
+
+    let secret_id = w
+        .vault
+        .store("password", "wrong", b"definitely-not-the-password")
+        .unwrap();
+    let profile = test_profile("p-bad", sshd.port, Some(secret_id));
+    connection_manager::profile_store::ProfileStore::new(w.db.clone())
+        .save(&profile)
+        .unwrap();
+
+    let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    let outcome = engine.attempt("p-bad").await;
+    assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::AuthFailed));
+    assert_eq!(engine.session_count().await, 0);
+}
+
+#[tokio::test]
+async fn missing_secret_fails_before_auth() {
+    let sshd = SshdFixture::spawn().expect("sshd fixture");
+    let w = world();
+    let profile = test_profile("p-missing", sshd.port, None);
+    connection_manager::profile_store::ProfileStore::new(w.db.clone())
+        .save(&profile)
+        .unwrap();
+
+    let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    // Vault lookup of the unknown secret happens before any SSH auth:
+    // NotFound is the honest code (nothing reached the server).
+    let outcome = engine.attempt("p-missing").await;
+    assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::NotFound));
+    assert_eq!(engine.session_count().await, 0);
+}
+
+#[tokio::test]
+async fn changed_host_key_rejected_by_tofu() {
+    // First fixture: record its key via a successful attempt.
+    let sshd1 = SshdFixture::spawn().expect("sshd fixture");
+    let w = world();
+    let secret_id = w
+        .vault
+        .store("password", "sshd test", sshd1.password.as_bytes())
+        .unwrap();
+    let profile = test_profile("p-tofu", sshd1.port, Some(secret_id));
+    connection_manager::profile_store::ProfileStore::new(w.db.clone())
+        .save(&profile)
+        .unwrap();
+    let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    assert_eq!(engine.attempt("p-tofu").await, AttemptOutcome::Connected);
+
+    // Second fixture on the SAME host:port would need the same port; instead
+    // pre-seed the known_hosts row for a new fixture's port with a foreign
+    // fingerprint — equivalent to "server key changed under us".
+    let sshd2 = SshdFixture::spawn().expect("sshd fixture 2");
+    let repo = KnownHostsRepo::new(w.db.clone());
+    repo.record(&app_db::repo::known_hosts::KnownHostRow {
+        id: None,
+        host: "127.0.0.1".into(),
+        port: sshd2.port,
+        key_type: "ssh-ed25519".into(),
+        fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+        public_key_blob: vec![1, 2, 3],
+        first_seen_at: 0,
+        confirmed_at: Some(0),
+    })
+    .unwrap();
+
+    let secret_id2 = w
+        .vault
+        .store("password", "sshd2", sshd2.password.as_bytes())
+        .unwrap();
+    let profile2 = test_profile("p-tofu2", sshd2.port, Some(secret_id2));
+    connection_manager::profile_store::ProfileStore::new(w.db.clone())
+        .save(&profile2)
+        .unwrap();
+    let outcome = engine.attempt("p-tofu2").await;
+    assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::HostKeyRejected));
+}
+
+#[tokio::test]
+async fn strict_policy_with_wrong_pin_rejects() {
+    let sshd = SshdFixture::spawn().expect("sshd fixture");
+    let w = world();
+    let secret_id = w
+        .vault
+        .store("password", "sshd strict", sshd.password.as_bytes())
+        .unwrap();
+
+    let mut profile = test_profile("p-strict", sshd.port, Some(secret_id));
+    profile.security = SecurityConfig {
+        host_key_policy: HostKeyPolicy::Strict,
+        pinned_fingerprint: Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()),
+        allowed_security_types: vec![],
+    };
+    connection_manager::profile_store::ProfileStore::new(w.db.clone())
+        .save(&profile)
+        .unwrap();
+
+    let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    let outcome = engine.attempt("p-strict").await;
+    assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::HostKeyRejected));
+}
+
+#[tokio::test]
+async fn dial_refused_maps_to_connect_failed() {
+    // No sshd here: pick a port and close the probe socket; on loopback the
+    // refusal is immediate (connection refused).
+    let w = world();
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = l.local_addr().unwrap().port();
+        drop(l);
+        p
+    };
+    let profile = test_profile("p-refused", port, None);
+    connection_manager::profile_store::ProfileStore::new(w.db.clone())
+        .save(&profile)
+        .unwrap();
+
+    let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    let outcome = engine.attempt("p-refused").await;
+    assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::ConnectFailed));
+}

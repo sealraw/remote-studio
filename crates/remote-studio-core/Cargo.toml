@@ -13,6 +13,7 @@ app-events.workspace = true
 settings-engine.workspace = true
 credential-vault.workspace = true
 connection-manager.workspace = true
+ssh-engine = { path = "../ssh-engine" }
 jni = "0.21.1"
 secrecy.workspace = true
 serde.workspace = true

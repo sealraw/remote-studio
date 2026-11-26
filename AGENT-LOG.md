@@ -150,3 +150,23 @@ Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS
 **Gates at close-out:** `cargo fmt --all --check` clean; clippy `-D warnings` clean; `cargo test --workspace` → **104 passed / 0 failed** (re-run for this report).
 
 **Phase 1 exit:** complete. Next: Phase 2 — SSH (P2-01 ssh-engine core against local sshd per D-011).
+
+## A-09 — 2026-11-26 — P2-01: ssh-engine core
+
+**Scope:** new crate `ssh-engine` (russh 0.65): connect/host-key/auth pipeline as a real `ProtocolEngine`, integration-tested against a real local sshd (D-011).
+
+**Done:**
+- `crates/ssh-engine`: `SshEngine` (tag "ssh") implements `ProtocolEngine::attempt`: ProfileStore load → policy verifier (TOFU into app-db known_hosts / strict pinned fingerprint) → `russh::client::connect` with connect-timeout → auth per AuthConfig (None/password-vault/key-vault(+passphrase)) → `AttemptOutcome::Connected` only on real success; typed failure codes (ConnectFailed/HostKeyRejected/AuthFailed/Timeout/NotFound). Connected handles park in an engine-side session map (`take_session` for P2-03).
+- `hostkey.rs`: `HostKeyVerifier` trait, `TofuVerifier` (records `SHA256:<b64>` OpenSSH-format fingerprint + raw blob via ssh-encoding; fail-closed reject on change), `StrictVerifier`, `verifier_for` factory. 3 unit tests.
+- `sshd_fixture.rs` (D-011/D-016): spawns real `/usr/sbin/sshd` standalone on 127.0.0.1 with dedicated per-fixture ed25519 host key, tempdir authorized_keys + pid file, OS-assigned port (std bind :0 probe), per-run random `rstest` password (sudo chpasswd via stdin), child killed on drop. Root run required — non-root sshd cannot read /etc/shadow (strace-verified EACCES) → D-016.
+- Integration tests `tests/sshd_integration.rs` (6): password success + TOFU row verified in DB (fingerprint/blob/confirmed_at), wrong password → AuthFailed, missing secret → NotFound before any auth, changed host key (pre-seeded foreign fingerprint) → HostKeyRejected, strict wrong pin → HostKeyRejected, dial refused → ConnectFailed.
+- Runtime wiring: `Runtime::init` registers `SshEngine` in `EngineRegistry`; vault field now `Arc<Vault>`.
+- IMPLEMENTATION-PLAN P2-01 detailed tasks authored at phase entry.
+
+**Test evidence:**
+- `cargo test -p ssh-engine`: 3 hostkey unit + 6 sshd integration = 9 passed, 0 failed (integration runtime 8.42s incl. sshd spawn).
+- Workspace gates: `cargo fmt --all --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → **113 passed / 0 failed** (104 prior + 9 ssh-engine).
+
+**Honest caveats:** public-key auth path is implemented and compiles but its sshd end-to-end test lands with P2-02 (key management); Agent/KeyboardInteractive honestly return InvalidInput until P2-02. aws-lc-rs Android cross-compile check still pending (host build OK; D-004 fallback `ring` documented).
+
+**Problems:** none open. **Next:** P2-02 ssh-auth (agent, keyboard-interactive, key management).

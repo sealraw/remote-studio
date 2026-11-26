@@ -54,7 +54,12 @@ Statuses: NOT STARTED / IN PROGRESS / DONE / BLOCKED. Every task lists dependenc
 - Status: DONE (verification-report.md written; android-integration.md bridge table synced to implemented symbols; known-limitations + build-guide updated; all control files reflect actual state — 104 tests green, 7 commits)
 
 ## Phase 2 — SSH (outline; tasks detailed at phase entry)
-- P2-01 ssh-engine core (russh integration, connect/auth/host-key pipeline) — acceptance: real connection + auth against local sshd (D-011).
+- P2-01 ssh-engine core (russh integration, connect/host-key/auth pipeline) — acceptance: real connection + auth against local sshd (D-011). **DONE** (config inlined into engine.rs; 3 hostkey unit + 6 sshd integration tests green; workspace 113/113; AGENT-LOG A-09).
+  - Deps: P1-04 (engine trait), D-004 (russh 0.65 defaults = aws-lc-rs).
+  - Output: `crates/ssh-engine` — `SshEngine` implementing `ProtocolEngine::attempt(profile_id)`; loads the profile via ProfileStore, dials TCP, verifies the host key through a `HostKeyVerifier` (TOFU record into app-db known_hosts on first use; strict requires pinned fingerprint match), authenticates per AuthConfig (password from credential-vault secret id), registers the resulting russh client handle in an engine-side session map keyed by session id, returns AttemptOutcome.
+  - Tasks: (a) crate skeleton + russh 0.65 dep, verify aws-lc-rs builds on host; (b) config.rs — russh client config from TimeoutConfig/keepalive; (c) hostkey.rs — HostKeyVerifier trait + TofuVerifier backed by known_hosts repo + strict pinned-fingerprint path; (d) engine.rs — attempt() dial→key-check→auth→Connected with honest error mapping (ConnectFailed on dial, HostKeyRejected, AuthFailed, Timeout); (e) testsupport — SshdFixture spawning a real sshd on 127.0.0.1 with dedicated host key, port from an OS-assigned listen socket, a test user's authorized_keys + password (D-011); (f) integration tests: password auth success, wrong password → AuthFailed, unknown host key + TOFU accept, strict mismatch → HostKeyRejected, dial refused → ConnectFailed.
+  - Non-goals: PTY/channel I/O (P2-03), agent auth + keyboard-interactive (P2-02), Android cross-check of aws-lc-rs (follow-up task once sshd tests are green; fallback = `ring` feature per D-004).
+  - Acceptance: all above integration tests green against real sshd; `cargo test --workspace` green; gates clean.
 - P2-02 ssh-auth (password/key/keyboard-interactive, agent), key management.
 - P2-03 ssh-terminal engine (PTY, resize, ANSI/UTF-8 state machine `terminal-renderer` core).
 - P2-04 UI: terminal screen over bridge, session tabs.
