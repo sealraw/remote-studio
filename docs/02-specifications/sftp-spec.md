@@ -1,6 +1,6 @@
 # SFTP Spec — Remote Studio (Phase 3 target)
 
-Status: PLANNED. Crate: `sftp-engine` (protocol) + `file-manager` (operations) + `transfer-engine` (queue/resume). Separation per AR-2: file logic never couples to terminal logic.
+Status: **DONE** (P3-01…P3-05). Crates: `sftp-engine` (protocol) + `file-manager` (operations + editor flow) + `transfer-engine` (queue/resume). Separation per AR-2: file logic never couples to terminal logic.
 
 ## Operations contract
 - list(dir, {show_hidden, sort, follow_symlinks}) → entries with metadata (size, perms octal, owner/group when resolvable, mtime, type incl. symlink target).
