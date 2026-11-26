@@ -115,3 +115,8 @@
 - New crate `tcp-transport`: dial+read deadlines (Timeout), addr validation (InvalidInput), nodelay, clean close; 4 tests.
 - New crate `websocket-transport`: `WsStream` AsyncRead+AsyncWrite over WS/WSS (tokio-tungstenite 0.30 + rustls/webpki) — binary-only reassembly to a byte stream, size-capped chunked writes, bounded outbound queue (real backpressure), text-frame rejection closes transport, close → EOF, auto-pong + client heartbeat (pong timeout kills), TLS validate/pin-exact/pin-and-validate modes with SPKI SHA-256 (x509-parser); 9 tests incl. full VNC session over WS byte-identical to TCP and self-signed WSS trust/pin paths.
 - Workspace gates: fmt clean, clippy `-D warnings` exit 0, cargo test 236 passed / 0 failed.
+
+## 2026-11-27 — Phase 4 P4-04: desktop rendering + input
+- New crate `desktop-renderer`: Viewport (local pinch-zoom/pan, focal-point-stationary, clamped), Direct/Trackpad touch modes (absolute pointer, relative drag, tap/right-tap, wheel scroll pairs), keysym_for_key (named table + complete ASCII + Latin-1); 14 unit tests.
+- Fixture-echo acceptance: pointer/keysym streams through VncSession match wire bytes exactly; dirty-rect consumer proves FrameUpdate blits pattern pixels; 4 integration tests.
+- Workspace gates: fmt clean, clippy `-D warnings` exit 0, tests 254 passed / 0 failed.

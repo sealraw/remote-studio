@@ -1,0 +1,14 @@
+[package]
+name = "desktop-renderer"
+version = "0.1.0"
+edition = "2021"
+description = "Framebuffer dirty-rect consumer + touch input modes (direct/trackpad) for VNC"
+license = "MIT"
+
+[dependencies]
+app-errors = { workspace = true }
+rfb-protocol = { workspace = true }
+
+[dev-dependencies]
+vnc-engine = { workspace = true }
+tokio = { workspace = true, features = ['rt', 'rt-multi-thread', 'io-util', 'net', 'time', 'macros', 'sync'] }

@@ -359,3 +359,17 @@ Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS
 **Heartbeat timer:** heartbeat arm used a fresh sleep each select! iteration (never firing); replaced with `sleep_until(next_heartbeat)` + re-arm.
 
 **Evidence:** ws_p403.out — **236 passed / 0 failed** (223 + 4 tcp + 9 ws) exit=0; clippy_p403d.out exit=0 `-D warnings`; fmt clean. Commit `feat(p4-03)`.
+
+## A-21 — 2026-11-27 — P4-04: desktop rendering + input modes
+
+**desktop-renderer crate (14 unit tests + 4 fixture integration):**
+- `Viewport`: local pinch-zoom (focal-point-stationary, scale clamp [1,8], pan clamp to fb bounds) — LOCAL transform, never sent to server; screen→framebuffer mapping.
+- `TouchMode::Direct`: finger = absolute pointer; press/release sequences clamp into fb coords.
+- `TouchMode::Trackpad`: state machine — relative drag with sensitivity, tap = left press+release, two-finger tap = right click, two-finger vertical scroll = wheel button 8/16 press+release pairs (RFC 6143 §7.5.6); `held` mask invariant (no stuck buttons).
+- `keysym_for_key`: named-key table (arrows/F1-12/modifiers/nav via rfb-protocol `keysym::named`) + single-char ASCII (complete) + Latin-1 supplement (complete, 0x0100+n) fallback; multi-char unknown → None.
+
+**Acceptance (fixture echo):** direct tap, trackpad drag+tap+scroll, and keysym streams (ASCII `h`, Latin-1 `é`, Return, F5, Control_L) were driven through `VncSession::send_pointer`/`send_key` against the REAL rfb-protocol fixture peer; RecordedEvents match expected wire sequences exactly. Dirty-rect consumer: FBUpdateRequest → FrameUpdate dirty union non-empty, top+bottom rows of every dirty rect pixel-identical to `pattern_frame`.
+
+**Test-harness lesson:** `FixtureSession::accept(...).await` inside the test body deadlocks (fixture awaits client version; client created after). Must be spawned like vnc-engine tests. Also `poll_event()` is async/blocking — bound with `tokio::time::timeout`; one full-frame update per test then break.
+
+**Evidence:** ws_p404.out — **254 passed / 0 failed** (236 + 18 desktop-renderer) exit=0; clippy_p404c.out exit=0 `-D warnings`; fmt clean. Commit `feat(p4-04)`.
