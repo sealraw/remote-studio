@@ -1,6 +1,10 @@
 # CHANGELOG — Remote Studio
 
 
+## 2026-11-27 — P3-04: remote editor flow
+- **EditorSession** (file-manager::editor): download-temp + recorded remote metadata (size/mtime/perms); conflict = re-stat before save (size OR mtime delta) with {Overwrite|ReDownload|Cancel}; save writes a remote temp file and renames over the target — SFTP v3 plain rename fails on existing targets (no posix-rename in russh-sftp 2.4.0), so remove+rename fallback is implemented and documented non-atomic (D-023); post-verify size and restore+verify permissions (rename replaces the inode).
+- Test vs real sshd: clean save + perms 0604 restored, real mid-edit modification detected, cancel leaves remote untouched, overwrite wins, 4/4 green.
+
 ## 2026-11-27 — P3-01..P3-03: SFTP engine, file manager, transfer queue
 - **sftp-engine** (P3-01): SFTP subsystem client over a fresh ssh-engine dial (`dial_for_profile` — no terminal handle sharing, AR-2); typed status-code mapping with server messages verbatim; path validation (absolute, no `..`). Tests vs real sshd: TOFU pend→confirm→handshake, byte-exact round-trip, real permission-denied mapping.
 - **file-manager** (P3-02): list (hidden filter, dirs-first, symlink targets, octal perms, mtime, owner/group when resolvable), stat/lstat, mkdir, rename/move, streamed copy (sshd has no copy extension), count-gated recursive delete (`ResourceLimit` on confirmation mismatch), chmod/chown via setstat, path safety on every op. Tests vs real sshd cover listing metadata, byte-exact copy, count-gate refusal + wipe, chmod round-trip, honest chown refusal.

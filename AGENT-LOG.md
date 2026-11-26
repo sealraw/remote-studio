@@ -301,3 +301,11 @@ Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS
 **Evidence:** /tmp/rsdbg/sftp3.out (2/2), fm5.out (3/3), te5.out (5/5), ws_p3c.out (163/0), clippy_p3c.out (exit 0).
 
 **Gotchas fixed along the way:** (carried from A-14) non-root sshd password auth via sudo fixture; `$TMPDIR` 0700 trap.
+
+## A-16 — 2026-11-27 — P3-04: remote editor flow
+
+**file-manager::editor::EditorSession (60f30b5):** download → local temp with recorded RemoteMeta (size/mtime/perms); `remote_changed()` re-stats vs the snapshot; `save(content, ConflictAction)` — Cancel → Cancelled (remote byte-identical, proven), ReDownload → Cancelled + guidance, Overwrite → remote temp file + rename over target. SFTP v3 plain rename FAILS on existing targets (real Failure from sshd; russh-sftp 2.4.0 exposes no posix-rename@openssh.com) → remove-then-rename fallback implemented and documented as non-atomic (D-023). Post-verify: size == written bytes; perms restored to the download snapshot (rename replaces the inode — restore is itself re-verified).
+
+**Test vs real sshd:** 12 B file @0604 — clean save lands content + perms restored; mid-edit server-side modification detected by re-stat; cancel leaves remote bytes; overwrite wins + 0604 restored. 4/4 green (ed2.out).
+
+**Evidence:** /tmp/rsdbg/ed2.out (4/4). Gates: fmt clean.
