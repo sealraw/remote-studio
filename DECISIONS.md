@@ -113,3 +113,8 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - **Selected:** SshdFixture spawns `/usr/sbin/sshd` via sudo (root), standalone flags: dedicated ed25519 host key, AuthorizedKeysFile + PidFile in a tempdir, PasswordAuthentication=yes, UsePAM=no, StrictModes=no, ListenAddress=127.0.0.1, OS-assigned port (TcpListener bind :0 probe). Test user `rstest` (created once via sudo useradd+chpasswd, password randomized per run) exercises password auth; authorized_keys with a generated client key exercises pubkey auth (P2-02).
 - **Consequences:** Tests need passwordless sudo (present in the build env); documented in build-guide. sshd child killed on drop; tempdir cleanup removes keys.
 - **Date:** 2026-11-26.
+
+## D-017 — Username is a real column on connection_profiles (migration 0003), not auth_json
+- Rationale: username is required for every network protocol, is NOT a secret, and Strict/TOFU + connect UX need it without an unlocked vault. Storing it in auth_json (encrypted ref payload) would (a) couple plaintext reads to vault unlock and (b) keep it invisible to SQL-level tooling/backups. auth_json stays secret-references-only.
+- Schema: `ALTER TABLE connection_profiles ADD COLUMN username TEXT NOT NULL DEFAULT ''` — legacy rows load with ''; model validation (1..=64 after trim) rejects empty at load time, so stale rows error honestly instead of silently dialing as the wrong user. No fabricated backfill.
+- Engine: `SshEngine` uses `profile.username` for all auth methods; P2-01's test-only hardcoded `rstest` helper is removed.

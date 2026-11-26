@@ -97,7 +97,7 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(v, 2, "both embedded migrations applied");
+        assert_eq!(v, 3, "all embedded migrations applied");
     }
 
     #[test]

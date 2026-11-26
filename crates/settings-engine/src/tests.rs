@@ -79,6 +79,7 @@ fn sample_profile(db: &Db, id: &str) {
             host: "127.0.0.1".into(),
             port: 22,
             protocol: "ssh".into(),
+            username: "tester".into(),
             auth_json: "{}".into(),
             transport_json: "{}".into(),
             security_json: "{}".into(),

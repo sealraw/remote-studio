@@ -183,17 +183,72 @@ impl SshEngine {
                 })?
                 .map_err(|e| e.0)?;
 
-        // Auth (profile auth config → vault secrets).
+        // Auth (profile username + auth config → vault secrets / agent).
+        let username = profile.username.as_str();
         let auth = match &profile.auth {
-            AuthConfig::None => handle
-                .authenticate_none(auth_username())
-                .await
-                .map_err(auth_err)?,
+            AuthConfig::None => handle.authenticate_none(username).await.map_err(auth_err)?,
+            AuthConfig::KeyboardInteractive { password_secret_id } => {
+                let secret = self.vault.retrieve(password_secret_id)?;
+                let password = String::from_utf8_lossy(secret.expose_secret()).to_string();
+                authenticate_kbd_interactive(&mut handle, username, &password)
+                    .await
+                    .map_err(auth_err)?
+            }
+            AuthConfig::Agent => {
+                let mut agent = russh::keys::agent::client::AgentClient::connect_env()
+                    .await
+                    .map_err(|e| {
+                        AppError::new(
+                            ErrorCode::InvalidInput,
+                            format!("no ssh agent reachable: {e}"),
+                        )
+                    })?;
+                let identities = agent.request_identities().await.map_err(|e| {
+                    AppError::new(
+                        ErrorCode::InvalidInput,
+                        format!("agent identity listing failed: {e}"),
+                    )
+                })?;
+                if identities.is_empty() {
+                    return Err(AppError::new(
+                        ErrorCode::AuthFailed,
+                        "ssh agent holds no identities".to_string(),
+                    ));
+                }
+                let mut last = AppError::new(
+                    ErrorCode::AuthFailed,
+                    "ssh agent refused every identity".to_string(),
+                );
+                let mut ok = false;
+                for identity in identities {
+                    let key = identity.public_key().into_owned();
+                    match handle
+                        .authenticate_publickey_with(username, key, None, &mut agent)
+                        .await
+                    {
+                        Ok(russh::client::AuthResult::Success) => {
+                            ok = true;
+                            break;
+                        }
+                        Ok(russh::client::AuthResult::Failure { .. }) => continue,
+                        Err(e) => {
+                            last = AppError::new(
+                                ErrorCode::AuthFailed,
+                                format!("agent sign failed: {e}"),
+                            );
+                        }
+                    }
+                }
+                if !ok {
+                    return Err(last);
+                }
+                russh::client::AuthResult::Success
+            }
             AuthConfig::Password { secret_id } => {
                 let secret = self.vault.retrieve(secret_id)?;
                 let password = String::from_utf8_lossy(secret.expose_secret()).to_string();
                 handle
-                    .authenticate_password(auth_username(), &password)
+                    .authenticate_password(username, &password)
                     .await
                     .map_err(auth_err)?
             }
@@ -201,30 +256,19 @@ impl SshEngine {
                 private_key_secret_id,
                 passphrase_secret_id,
             } => {
-                let pem = self.vault.retrieve(private_key_secret_id)?;
-                let pem = String::from_utf8_lossy(pem.expose_secret()).to_string();
-                let mut key = russh::keys::PrivateKey::from_openssh(&pem).map_err(|e| {
+                let key = crate::keys::load_from_vault(
+                    &self.vault,
+                    private_key_secret_id,
+                    passphrase_secret_id.as_deref(),
+                )
+                .map_err(|e| {
                     AppError::new(ErrorCode::AuthFailed, format!("bad private key: {e}"))
                 })?;
-                if let Some(p) = passphrase_secret_id {
-                    let pass = self.vault.retrieve(p)?;
-                    key = key
-                        .decrypt(String::from_utf8_lossy(pass.expose_secret()).to_string())
-                        .map_err(|e| {
-                            AppError::new(ErrorCode::AuthFailed, format!("bad passphrase: {e}"))
-                        })?;
-                }
                 let key = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), None);
                 handle
-                    .authenticate_publickey(auth_username(), key)
+                    .authenticate_publickey(username, key)
                     .await
                     .map_err(auth_err)?
-            }
-            other => {
-                return Err(AppError::new(
-                    ErrorCode::InvalidInput,
-                    format!("auth method {other:?} arrives in P2-02"),
-                ))
             }
         };
 
@@ -241,8 +285,50 @@ impl SshEngine {
     }
 }
 
-fn auth_username() -> &'static str {
-    "rstest"
+/// Drives the real RFC 4251 keyboard-interactive exchange: start, then
+/// answer every info-request with the vault password on each non-echo
+/// prompt (empty echo prompts get an empty answer). Bounded at 8 rounds
+/// to avoid runaway server loops.
+async fn authenticate_kbd_interactive(
+    handle: &mut Handle<SshHandler>,
+    username: &str,
+    password: &str,
+) -> Result<russh::client::AuthResult, russh::Error> {
+    let mut response = handle
+        .authenticate_keyboard_interactive_start(username, None)
+        .await?;
+    for _ in 0..8 {
+        match response {
+            russh::client::KeyboardInteractiveAuthResponse::Success => {
+                return Ok(russh::client::AuthResult::Success);
+            }
+            russh::client::KeyboardInteractiveAuthResponse::Failure { .. } => {
+                return Ok(russh::client::AuthResult::Failure {
+                    remaining_methods: russh::MethodSet::empty(),
+                    partial_success: false,
+                });
+            }
+            russh::client::KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                let responses = prompts
+                    .iter()
+                    .map(|p| {
+                        if p.echo {
+                            String::new()
+                        } else {
+                            password.to_string()
+                        }
+                    })
+                    .collect();
+                response = handle
+                    .authenticate_keyboard_interactive_respond(responses)
+                    .await?;
+            }
+        }
+    }
+    Ok(russh::client::AuthResult::Failure {
+        remaining_methods: russh::MethodSet::empty(),
+        partial_success: false,
+    })
 }
 
 fn auth_err(e: russh::Error) -> AppError {

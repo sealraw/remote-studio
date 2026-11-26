@@ -1,6 +1,14 @@
 # CHANGELOG — Remote Studio
 
 
+## 2026-11-26 — P2-02: ssh-auth (agent, keyboard-interactive, key management, profile username)
+- Username is now a real profile column (D-017): migration 0003 `profiles_username`, `ProfileRow.username`, `ConnectionProfile.username` (1..=64 after trim, honest validation error on legacy empty rows). Engine auth (all methods) uses profile.username; the P2-01 test-only `auth_username()` hardcode is gone.
+- Real keyboard-interactive: `AuthConfig::KeyboardInteractive { password_secret_id }`; engine driver answers up to 8 info-request rounds (echo prompts → empty, non-echo → vault password). Fixture lesson: OpenSSH 9.6 needs `UsePAM=yes` for kbd-int (no internal device without PAM) — recorded in A-10.
+- Real SSH agent: `connect_env` → identity listing → `authenticate_publickey_with` loop; unreachable agent → InvalidInput, empty identities / refusal / sign failure → honest AuthFailed. No fallback to other methods.
+- Key management (`ssh-engine/keys.rs`): ed25519 generation (OS RNG), OpenSSH PEM import/export, passphrase-encrypted PEM (bcrypt KDF) + decrypt, authorized_keys public-line export, SHA256 fingerprints, vault round-trip (`generate_and_store`/`load_from_vault`); engine Key arm now uses the same loader.
+- sshd_fixture: tempdir moved to /tmp — sshd reads authorized_keys as the target user, and a 0700 `$TMPDIR` breaks pubkey auth (root cause of the milestone's 3 failing tests, DEBUG3-verified).
+- Tests: sshd integration 10/10 (new: pubkey e2e, kbd-int e2e, agent honest-failure, wrong-username); ssh-engine lib keys 9/9 (incl. `ssh-keygen -y` cross-check). Workspace gates green (fmt, clippy `-D warnings`, `cargo test --workspace`).
+
 ## 2026-11-26 — P2-01: ssh-engine core
 - New crate `ssh-engine`: real SSH transport over russh 0.65 (D-004, aws-lc-rs). `SshEngine` implements `ProtocolEngine` for tag `ssh`: loads the profile, dials with a connect timeout, verifies the host key per policy, authenticates, parks the russh `Handle` for the P2-03 terminal engine, returns honest `AttemptOutcome` (Connected only after real key-check + auth success).
 - Host-key policies: TOFU records first-use keys into app-db `known_hosts` (real rows: fingerprint `SHA256:<b64>`, OpenSSH-format; raw key blob via ssh-encoding), fail-closed reject on changed key; strict compares the profile's pinned fingerprint. Unit tests 3/3.

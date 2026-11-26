@@ -33,6 +33,7 @@ impl ProfileStore {
             host: profile.host.as_str().to_string(),
             port: profile.port,
             protocol: profile.protocol.tag().to_string(),
+            username: profile.username.clone(),
             auth_json: serde_json::to_string(&profile.auth).map_err(json_err)?,
             transport_json: serde_json::to_string(&profile.transport).map_err(json_err)?,
             security_json: serde_json::to_string(&profile.security).map_err(json_err)?,
@@ -71,7 +72,16 @@ fn row_to_profile(row: ProfileRow) -> AppResult<ConnectionProfile> {
     let security: SecurityConfig = serde_json::from_str(&row.security_json).map_err(json_err)?;
     let timeouts: TimeoutConfig = serde_json::from_str(&row.timeouts_json).map_err(json_err)?;
     ConnectionProfile::new(
-        row.id, row.name, host, row.port, protocol, auth, transport, security, timeouts,
+        row.id,
+        row.name,
+        host,
+        row.port,
+        protocol,
+        row.username,
+        auth,
+        transport,
+        security,
+        timeouts,
     )
 }
 
@@ -97,6 +107,7 @@ mod store_tests {
             HostSpec::parse("build.example.com").unwrap(),
             22,
             ProtocolType::Ssh,
+            "ci-runner".to_string(),
             AuthConfig::Password {
                 secret_id: "vault-secret-1".into(),
             },

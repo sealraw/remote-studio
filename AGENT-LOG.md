@@ -170,3 +170,29 @@ Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS
 **Honest caveats:** public-key auth path is implemented and compiles but its sshd end-to-end test lands with P2-02 (key management); Agent/KeyboardInteractive honestly return InvalidInput until P2-02. aws-lc-rs Android cross-compile check still pending (host build OK; D-004 fallback `ring` documented).
 
 **Problems:** none open. **Next:** P2-02 ssh-auth (agent, keyboard-interactive, key management).
+
+## A-10 — 2026-11-26 — P2-02: ssh-auth (agent, keyboard-interactive, key management, profile username)
+
+**Scope:** username becomes a real profile column (D-017); engine authenticates with profile.username; real russh agent + keyboard-interactive paths; key management module; honest failures only.
+
+**Done:**
+- Migration 0003 `migrations/0003_profiles_username.sql` (`ALTER TABLE connection_profiles ADD COLUMN username TEXT NOT NULL DEFAULT ''`) registered in app-db migrate.rs; ProfileRow.username wired through upsert/get/list/row_to_profile. Legacy rows with `''` fail validation on load (honest, no fabricated backfill).
+- `ConnectionProfile.username` (1..=64 after trim; constructor + validate rule + tests); profile_store round-trip; test fixtures updated across app-db/connection-manager/settings-engine.
+- engine.rs: `auth_username()` hardcode deleted; `AuthConfig::KeyboardInteractive` reshaped to struct variant `{ password_secret_id: String }` (password answered from vault); agent arm: `AgentClient::connect_env()` → InvalidInput if unreachable → `request_identities()` → honest AuthFailed on empty identities → per-identity `authenticate_publickey_with` until Success; kbd-int driver `authenticate_kbd_interactive` (start → ≤8 InfoRequest rounds; echo prompts answered empty, non-echo with vault password; MethodSet::empty() for remaining_methods — no Default impl in russh 0.65).
+- `ssh-engine/keys.rs` + `keys_err.rs`: ed25519 generation (SysRng), OpenSSH PEM import/export, `to_encrypted_pem`/`decrypt_pem` (bcrypt KDF via ssh-key 0.7 encrypt), public authorized_keys line export, SHA256 fingerprint, vault helpers `generate_and_store`/`load_from_vault`; engine Key arm refactored onto `load_from_vault` (single code path).
+- 4 new sshd integration tests (10 total): `pubkey_auth_success_end_to_end`, `keyboard_interactive_auth_success_end_to_end`, `agent_auth_fails_honestly_without_agent` (asserts InvalidInput OR AuthFailed — env may host a live agent with zero identities), `wrong_username_fails_honestly`.
+- 9 keys unit tests incl. cross-check vs `ssh-keygen -y` output (skipped honestly if binary absent).
+
+**Defects found & fixed during this milestone:**
+1. **sshd "Permission denied" on authorized_keys**: `$TMPDIR=/home/agentuser/.hermes/cache/scratch` is 0700 agentuser; sshd (StrictModes=no notwithstanding) reads authorized_keys **as the target user** (uid 1003) — DEBUG3 log: "Could not open user 'rstest' authorized keys ...: Permission denied". Fix: `TempDir::new_in("/tmp")` (world-traversable). Root cause found via `sshd -oLogLevel=DEBUG3` + `sudo -u rstest cat` probe; russh vs OpenSSH clients both failed identically (probe ruled out russh encoding).
+2. **kbd-int dead without PAM**: `sshd -oUsePAM=no -oKbdInteractiveAuthentication=yes` → `kbdint_alloc: devices ''` (OpenSSH 9.6 has no internal kbd-int device; password device is PAM-only on Ubuntu). Fix: fixture sshd now `-oUsePAM=yes`; kbd-int e2e then succeeded (accepted as keyboard-interactive/pam).
+3. russh 0.65 API notes: `PrivateKey::to_openssh(LineEnding)` (ssh-key 0.7-rc), `PrivateKey::encrypt(&mut rng, pass)`, `MethodSet::empty()` not Default, `PublicKey::key_data()` accessor (field private).
+
+**Test evidence:**
+- `cargo test -p ssh-engine --test sshd_integration`: **10 passed / 0 failed** (16.5s, real sshd per test).
+- `cargo test -p ssh-engine --lib`: keys 9/9 green.
+- Workspace gates: fmt clean; clippy `-D warnings` clean (fixed 2 needless_borrow, 1 redundant_field_names); `cargo test --workspace` result recorded in PROJECT-STATUS.
+
+**Honest caveats:** agent-success path (live agent holding a key authorized by the server) is not covered by CI tests — only honest-failure paths are deterministic; `public_key_data_line` renders empty comment. Android cross-compile of aws-lc-rs still pending.
+
+**Next:** P2-03 ssh-terminal engine (PTY over take_session, terminal-renderer crate).

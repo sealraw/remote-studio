@@ -20,7 +20,10 @@ pub struct SshdFixture {
 impl SshdFixture {
     /// Spawns sshd. Requires sudo (D-016) + ssh-keygen.
     pub fn spawn() -> Result<Self, String> {
-        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        // /tmp (not $TMPDIR): sshd reads authorized_keys as the target user
+        // (uid 1003), so the dir must be traversable by others. $TMPDIR here
+        // is 0700 agentuser → "Permission denied" on the AKF file.
+        let dir = tempfile::TempDir::new_in("/tmp").map_err(|e| e.to_string())?;
         let dir_path = dir.path().to_path_buf();
 
         // Dedicated host + client keys (fresh per fixture).
@@ -80,7 +83,11 @@ impl SshdFixture {
                 format!("-oPidFile={}", pidf.display()),
                 "-oPasswordAuthentication=yes".to_string(),
                 "-oPubkeyAuthentication=yes".to_string(),
-                "-oUsePAM=no".to_string(),
+                "-oKbdInteractiveAuthentication=yes".to_string(),
+                // PAM is REQUIRED for kbd-int on OpenSSH 9.6: without PAM the
+                // device list is empty (no internal "password" device), so
+                // every keyboard-interactive exchange fails with devices ''.
+                "-oUsePAM=yes".to_string(),
                 "-oStrictModes=no".to_string(),
                 "-oPermitRootLogin=no".to_string(),
                 "-oLogLevel=ERROR".to_string(),

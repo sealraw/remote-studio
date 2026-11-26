@@ -133,7 +133,11 @@ pub enum AuthConfig {
     },
     /// SSH agent (no stored secret).
     Agent,
-    KeyboardInteractive,
+    /// Keyboard-interactive; password answered from the vault's first
+    /// `password`-kind secret (P2-02: single-prompt flow).
+    KeyboardInteractive {
+        password_secret_id: String,
+    },
 }
 
 /// Transport configuration.
@@ -218,6 +222,9 @@ pub struct ConnectionProfile {
     pub port: u16,
     /// Protocol.
     pub protocol: ProtocolType,
+    /// Remote login user (1..=64 chars after trim; required for all
+    /// network protocols).
+    pub username: String,
     /// Auth configuration.
     pub auth: AuthConfig,
     /// Transport configuration.
@@ -237,6 +244,7 @@ impl ConnectionProfile {
         host: HostSpec,
         port: u16,
         protocol: ProtocolType,
+        username: String,
         auth: AuthConfig,
         transport: TransportConfig,
         security: SecurityConfig,
@@ -248,6 +256,7 @@ impl ConnectionProfile {
             host,
             port,
             protocol,
+            username: username.trim().to_string(),
             auth,
             transport,
             security,
@@ -262,6 +271,10 @@ impl ConnectionProfile {
         let name = self.name.trim();
         if name.is_empty() || name.chars().count() > 100 {
             return Err(field_error("name", "must be 1..=100 characters"));
+        }
+        let username = self.username.trim();
+        if username.is_empty() || username.chars().count() > 64 {
+            return Err(field_error("username", "must be 1..=64 characters"));
         }
         if self.protocol == ProtocolType::Serial {
             // serial has no host/port (device path carried in transport-agnostic
@@ -371,6 +384,7 @@ mod profile_tests {
             host: HostSpec::Dns("build.example.com".into()),
             port: 22,
             protocol: ProtocolType::Ssh,
+            username: "deploy".into(),
             auth: AuthConfig::Password {
                 secret_id: "s-1".into(),
             },

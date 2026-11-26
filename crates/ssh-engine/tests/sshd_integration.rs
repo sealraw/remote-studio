@@ -23,6 +23,7 @@ fn test_profile(id: &str, port: u16, password_secret: Option<String>) -> Connect
         HostSpec::parse("127.0.0.1").unwrap(),
         port,
         ProtocolType::Ssh,
+        "rstest".to_string(),
         match password_secret {
             Some(s) => AuthConfig::Password { secret_id: s },
             None => AuthConfig::Password {
@@ -209,4 +210,138 @@ async fn dial_refused_maps_to_connect_failed() {
     let engine = SshEngine::new(w.db.clone(), w.vault.clone());
     let outcome = engine.attempt("p-refused").await;
     assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::ConnectFailed));
+}
+
+#[tokio::test]
+async fn pubkey_auth_success_end_to_end() {
+    let sshd = SshdFixture::spawn().expect("sshd fixture");
+    let w = world();
+
+    // Store the fixture's client key in the vault and use key auth.
+    let pem = std::fs::read_to_string(&sshd.client_key_path).unwrap();
+    let private_key_secret_id = w
+        .vault
+        .store("ssh-key", "client key", pem.as_bytes())
+        .unwrap();
+    let profile = ConnectionProfile::new(
+        "p-pubkey".into(),
+        "pubkey target".into(),
+        HostSpec::parse("127.0.0.1").unwrap(),
+        sshd.port,
+        ProtocolType::Ssh,
+        sshd.user.to_string(),
+        AuthConfig::Key {
+            private_key_secret_id,
+            passphrase_secret_id: None,
+        },
+        TransportConfig::Tcp,
+        SecurityConfig::default(),
+        TimeoutConfig::default(),
+    )
+    .unwrap();
+    connection_manager::profile_store::ProfileStore::new(w.db.clone())
+        .save(&profile)
+        .unwrap();
+
+    let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    let outcome = engine.attempt("p-pubkey").await;
+    assert_eq!(outcome, AttemptOutcome::Connected);
+}
+
+#[tokio::test]
+async fn keyboard_interactive_auth_success_end_to_end() {
+    let sshd = SshdFixture::spawn().expect("sshd fixture");
+    let w = world();
+
+    let password_secret_id = w
+        .vault
+        .store("password", "kbd secret", sshd.password.as_bytes())
+        .unwrap();
+    let profile = ConnectionProfile::new(
+        "p-kbd".into(),
+        "kbd target".into(),
+        HostSpec::parse("127.0.0.1").unwrap(),
+        sshd.port,
+        ProtocolType::Ssh,
+        sshd.user.to_string(),
+        AuthConfig::KeyboardInteractive { password_secret_id },
+        TransportConfig::Tcp,
+        SecurityConfig::default(),
+        TimeoutConfig::default(),
+    )
+    .unwrap();
+    connection_manager::profile_store::ProfileStore::new(w.db.clone())
+        .save(&profile)
+        .unwrap();
+
+    let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    let outcome = engine.attempt("p-kbd").await;
+    assert_eq!(outcome, AttemptOutcome::Connected);
+}
+
+#[tokio::test]
+async fn agent_auth_fails_honestly_without_agent() {
+    // Environment-dependent: SSH_AUTH_SOCK may point at a live agent (e.g.
+    // gpg-agent) with zero identities → AuthFailed, or be absent/unreachable
+    // → InvalidInput. Both are honest failures; a fake success is impossible.
+    // The engine never falls back to another method on Agent auth.
+    let sshd = SshdFixture::spawn().expect("sshd fixture");
+    let w = world();
+
+    let profile = ConnectionProfile::new(
+        "p-agent".into(),
+        "agent target".into(),
+        HostSpec::parse("127.0.0.1").unwrap(),
+        sshd.port,
+        ProtocolType::Ssh,
+        sshd.user.to_string(),
+        AuthConfig::Agent,
+        TransportConfig::Tcp,
+        SecurityConfig::default(),
+        TimeoutConfig::default(),
+    )
+    .unwrap();
+    connection_manager::profile_store::ProfileStore::new(w.db.clone())
+        .save(&profile)
+        .unwrap();
+
+    let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    let outcome = engine.attempt("p-agent").await;
+    assert!(
+        matches!(outcome, AttemptOutcome::Failed(ErrorCode::InvalidInput))
+            || matches!(outcome, AttemptOutcome::Failed(ErrorCode::AuthFailed)),
+        "agent auth must fail honestly without a usable agent, got {outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn wrong_username_fails_honestly() {
+    // P2-02: username now comes from the profile; a wrong user must fail.
+    let sshd = SshdFixture::spawn().expect("sshd fixture");
+    let w = world();
+
+    let secret_id = w
+        .vault
+        .store("password", "wrong-user secret", sshd.password.as_bytes())
+        .unwrap();
+    let profile = ConnectionProfile::new(
+        "p-wronguser".into(),
+        "wrong user".into(),
+        HostSpec::parse("127.0.0.1").unwrap(),
+        sshd.port,
+        ProtocolType::Ssh,
+        "no-such-user-rs".to_string(),
+        AuthConfig::Password { secret_id },
+        TransportConfig::Tcp,
+        SecurityConfig::default(),
+        TimeoutConfig::default(),
+    )
+    .unwrap();
+    connection_manager::profile_store::ProfileStore::new(w.db.clone())
+        .save(&profile)
+        .unwrap();
+
+    let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    let outcome = engine.attempt("p-wronguser").await;
+    assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::AuthFailed));
 }

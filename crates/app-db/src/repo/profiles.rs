@@ -19,6 +19,9 @@ pub struct ProfileRow {
     pub port: u16,
     /// Protocol tag.
     pub protocol: String,
+    /// Remote login username (validated upstream; '' allowed only for
+    /// rows written before P2-02 — model validation rejects it on load).
+    pub username: String,
     /// Auth config JSON (vault SecretRefs only — no secrets inline).
     pub auth_json: String,
     /// Transport config JSON.
@@ -57,12 +60,13 @@ impl ProfilesRepo {
         let conn = self.conn();
         conn.execute(
             "INSERT INTO connection_profiles
-             (id, name, host, port, protocol, auth_json, transport_json, security_json,
-              timeouts_json, created_at, updated_at, last_connected_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+             (id, name, host, port, protocol, username, auth_json, transport_json,
+              security_json, timeouts_json, created_at, updated_at, last_connected_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
              ON CONFLICT(id) DO UPDATE SET
                name=excluded.name, host=excluded.host, port=excluded.port,
-               protocol=excluded.protocol, auth_json=excluded.auth_json,
+               protocol=excluded.protocol, username=excluded.username,
+               auth_json=excluded.auth_json,
                transport_json=excluded.transport_json, security_json=excluded.security_json,
                timeouts_json=excluded.timeouts_json, updated_at=excluded.updated_at,
                last_connected_at=excluded.last_connected_at",
@@ -72,6 +76,7 @@ impl ProfilesRepo {
                 p.host,
                 p.port as i64,
                 p.protocol,
+                p.username,
                 p.auth_json,
                 p.transport_json,
                 p.security_json,
@@ -89,7 +94,7 @@ impl ProfilesRepo {
     pub fn get(&self, id: &str) -> AppResult<Option<ProfileRow>> {
         let conn = self.conn();
         conn.query_row(
-            "SELECT id, name, host, port, protocol, auth_json, transport_json,
+            "SELECT id, name, host, port, protocol, username, auth_json, transport_json,
                     security_json, timeouts_json, created_at, updated_at, last_connected_at
              FROM connection_profiles WHERE id = ?1",
             params![id],
@@ -104,7 +109,7 @@ impl ProfilesRepo {
         let conn = self.conn();
         let mut stmt = conn
             .prepare(
-                "SELECT id, name, host, port, protocol, auth_json, transport_json,
+                "SELECT id, name, host, port, protocol, username, auth_json, transport_json,
                         security_json, timeouts_json, created_at, updated_at, last_connected_at
                  FROM connection_profiles ORDER BY updated_at DESC",
             )
@@ -148,13 +153,14 @@ fn row_to_profile(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProfileRow> {
             rusqlite::Error::InvalidColumnType(3, "port".into(), rusqlite::types::Type::Integer)
         })?,
         protocol: r.get(4)?,
-        auth_json: r.get(5)?,
-        transport_json: r.get(6)?,
-        security_json: r.get(7)?,
-        timeouts_json: r.get(8)?,
-        created_at: r.get(9)?,
-        updated_at: r.get(10)?,
-        last_connected_at: r.get(11)?,
+        username: r.get(5)?,
+        auth_json: r.get(6)?,
+        transport_json: r.get(7)?,
+        security_json: r.get(8)?,
+        timeouts_json: r.get(9)?,
+        created_at: r.get(10)?,
+        updated_at: r.get(11)?,
+        last_connected_at: r.get(12)?,
     })
 }
 
@@ -170,6 +176,7 @@ mod tests {
             host: "192.168.1.10".into(),
             port: 22,
             protocol: "ssh".into(),
+            username: "deploy".into(),
             auth_json: r#"{"method":"key","secret_id":"s1"}"#.into(),
             transport_json: r#"{"kind":"tcp"}"#.into(),
             security_json: r#"{"host_key_policy":"tofu_confirm"}"#.into(),

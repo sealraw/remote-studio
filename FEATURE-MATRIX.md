@@ -7,12 +7,12 @@ Rule: VERIFIED requires runtime evidence recorded in AGENT-LOG; TESTED requires 
 |---|---|---|---|
 | 1 | SSH connection (connect, auth, host-key) | TESTED | P2-01: russh 0.65 engine; 6 sshd integration tests (password success/TOFU record, wrong password, changed-key reject, strict pin reject, dial-refused) green |
 | 2 | SSH password auth | TESTED | P2-01: vault secret → authenticate_password; success + AuthFailed vs real sshd |
-| 3 | SSH public-key auth | IMPLEMENTED | P2-01: engine path (vault PEM → authenticate_publickey); sshd pubkey test lands with P2-02 key management |
-| 4 | SSH keyboard-interactive auth | PLANNED | Phase 2 |
-| 5 | SSH agent integration | PLANNED | Phase 2 |
+| 3 | SSH public-key auth | TESTED | P2-01 engine path + P2-02: `pubkey_auth_success_end_to_end` green vs real sshd (fixture authorized_keys match, vault-stored PEM); username from profile (D-017) |
+| 4 | SSH keyboard-interactive auth | TESTED | P2-02: real russh kbd-int driver (start/respond, ≤8 rounds, echo prompts get empty answers); `keyboard_interactive_auth_success_end_to_end` green vs sshd with KbdInteractiveAuthentication + UsePAM=yes (PAM required: no internal kbd-int device without it) |
+| 5 | SSH agent integration | TESTED | P2-02: connect_env → request_identities → authenticate_publickey_with loop; env-with-agent path fails honestly (AuthFailed on refusal / no identities), env-without-agent → InvalidInput (`agent_auth_fails_honestly_without_agent` green; no fake success possible) |
 | 6 | Host key verification + known hosts | TESTED | P2-01: TOFU records into app-db known_hosts (real rows verified), fail-closed reject on changed key, strict pinned-fingerprint compare |
 | 7 | OpenSSH config import | PLANNED | Phase 2 |
-| 8 | Key management (gen/import/export/passphrase) | PLANNED | Phase 2 |
+| 8 | Key management (gen/import/export/passphrase) | TESTED | P2-02: ssh-engine/keys.rs — ed25519 gen, OpenSSH PEM import, public authorized_keys line, encrypted PEM (bcrypt KDF) + decrypt, vault round-trip (`generate_and_store`/`load_from_vault`); 9 unit tests green incl. ssh-keygen -y cross-check |
 | 9 | Interactive PTY terminal | PLANNED | Phase 2 |
 | 10 | ANSI/UTF-8 terminal rendering | PLANNED | Phase 2 |
 | 11 | Scrollback / alt-screen / colors | PLANNED | Phase 2 |

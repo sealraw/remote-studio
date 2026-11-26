@@ -237,6 +237,7 @@ mod manager_tests {
             HostSpec::parse("127.0.0.1").unwrap(),
             22,
             ProtocolType::Ssh,
+            "testuser".to_string(),
             AuthConfig::Password {
                 secret_id: "sid-1".into(),
             },

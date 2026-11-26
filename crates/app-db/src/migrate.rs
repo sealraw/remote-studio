@@ -25,6 +25,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "settings_categories",
         sql: include_str!("../../../migrations/0002_settings_categories.sql"),
     },
+    Migration {
+        version: 3,
+        name: "profiles_username",
+        sql: include_str!("../../../migrations/0003_profiles_username.sql"),
+    },
 ];
 
 /// Ensures the bookkeeping table exists (idempotent, outside version flow).
@@ -108,10 +113,10 @@ mod tests {
     #[test]
     fn migration_failure_rolls_back_completely() {
         let conn = Connection::open_in_memory().unwrap();
-        // Full forward path applies both migrations.
+        // Full forward path applies all embedded migrations.
         apply_pending(&conn).unwrap();
         let v = current_version(&conn).unwrap();
-        assert_eq!(v, 2);
+        assert_eq!(v, 3);
 
         // Failure path: start from v1 state, then break v2 by pre-creating
         // backup_jobs (v2 creates it) — CREATE fails and the whole v2
