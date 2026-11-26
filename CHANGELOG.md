@@ -105,3 +105,8 @@
 - Real RFB protocol-peer fixture for tests (deterministic pattern framebuffer, VNC auth with known password, input echo, resize/cut-text) — not a mock of our client.
 - 49 new tests: 40 unit, 8 session integration over tokio duplex (handshake/auth-wrong-password/None-path/Raw pixel-exact/ZRLE pixel-exact/input echo/cut-text+resize/second-frame delta), 1 python3-zlib independence cross-check of the ZRLE stream.
 - Workspace gates: fmt clean, clippy `-D warnings` exit 0, cargo test 213 passed / 0 failed.
+
+## 2026-11-27 — Phase 4 P4-02: vnc-engine crate
+- New crate `vnc-engine`: `VncSession` over ANY AsyncRead+AsyncWrite (AR-2) — handshake (VNC-auth/None), optional SetPixelFormat, RGBA framebuffer + dirty-rect tracking, Raw/CopyRect/ZRLE compositing, DesktopResize rebuild, Cursor held for P4-04, ServerCutText events, send_key/pointer/cut_text, typed errors (ProtocolViolation/AuthFailed/Timeout/ConnectionLost).
+- 10 integration tests vs the real RFB fixture: duplex Raw + ZRLE pixel-exact, real TCP loopback session, input round-trip (exactly 4 recorded), cut-text/resize events, incremental-vs-full FBUR proven via fixture records, auth failures both sides.
+- Workspace gates: fmt clean, clippy `-D warnings` exit 0, cargo test 223 passed / 0 failed.

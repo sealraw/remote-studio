@@ -1,6 +1,6 @@
 # VNC / RFB Spec — Remote Studio (Phase 4 target)
 
-Status: P4-01 DONE (`rfb-protocol` crate, 49 tests). Remaining: `vnc-engine` (session) + `framebuffer`/`desktop-renderer` (P4-02/P4-04).
+Status: P4-01 DONE (`rfb-protocol`, 49 tests) + P4-02 DONE (`vnc-engine`, 10 tests). Remaining: transports (P4-03) + rendering/input (P4-04).
 
 ## Handshake
 1. Version negotiation (3.3 / 3.7 / 3.8; server-older fallback down to 3.3).

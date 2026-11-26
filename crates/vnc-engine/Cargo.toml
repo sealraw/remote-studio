@@ -1,0 +1,13 @@
+[package]
+name = "vnc-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+app-errors = { workspace = true }
+rfb-protocol = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "sync", "macros", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "io-util", "net", "sync", "macros", "time"] }

@@ -333,3 +333,17 @@ Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS
 **Wire-format bugs found by the fixture peer (both sides corrected):** FBUR is type 3 (not 0), SetPixelFormat = 20 bytes, ClientCutText/ServerCutText carry 3 pad bytes after type, FramebufferUpdate header = 4 bytes (type+pad+u16 count), ServerInit head = 24 bytes, ZRLE = one zlib stream PER TILE (single-stream worked only by accident of decoder symmetry), run-length writer chain semantics (b=255 continues, len = Σ(b_i+1)).
 
 **Evidence:** ws_p401.out — 35 suites exit=0, **213 passed / 0 failed** (164 prior + 49); clippy_p401e.out exit=0 (`-D warnings`, workspace all-targets); fmt --check clean.
+
+## A-19 — 2026-11-27 — P4-02: vnc-engine crate (session over AsyncRead+AsyncWrite)
+
+**Crate (`crates/vnc-engine`, workspace member; deps: app-errors, rfb-protocol, tokio io-util):** `VncSession::connect(stream, password: Option<&str>, preferred_format: Option<PixelFormat>)` — transport-agnostic (AR-2): runs the fixture-proven client handshake (version → security → init; VNC-auth when password present, None otherwise), optional SetPixelFormat before the update loop, keeps the negotiated format for decode. State: RGBA framebuffer (w×h×4) + ServerInit clone.
+
+**Update loop:** `request_update(incremental)` → FBUR full-screen (type 3 wire); `poll_event()` reads ONE server message and folds it in: Raw/CopyRect/ZRLE rects composited (pixel_to_rgba at negotiated bpp; CopyRect blitted via temp buffer for overlap safety; bounds-clamped composite never panics on truncated rects), DesktopResize rebuilds the framebuffer, Cursor pseudo-encoding held for P4-04 rendering, ServerCutText/Bell/SetColourMapEntries surfaced as `VncEvent::{FrameUpdate{dirty}, ServerCutText, Resized}` / None. Rect::Unsupported → ProtocolViolation (verbatim encoding number).
+
+**Input:** send_key (KeyEvent), send_pointer (button mask + abs pos), send_cut_text (ClientCutText) — all flushed; io errors map to ConnectionLost, wrong/empty password → AuthFailed (validate at connect before any wire write), read_timeout helper maps deadline → Timeout.
+
+**Tests (10, tests/session.rs) vs the real fixture peer:** full duplex session Raw pixel-exact vs pattern_frame; ZRLE pixel-exact over duplex; identical ZRLE session over REAL TCP loopback (TcpListener/TcpStream); input round-trip records exactly Key/Key/Pointer/CutText; server cut-text + resize events (framebuffer rebuilt 640×480); incremental request proven incremental=false on second full request via fixture records; wrong-password → AuthFailed (fixture side also errors); empty password rejected; preferred-format SetPixelFormat recorded by fixture; read_timeout maps deadline.
+
+**Test-structure lesson (from rfb-protocol P4-01):** fixture peers park in `pump_client_messages(1000)` after serving, so the client drives timing; asserting after `drop(client)` + join gives deterministic event counts (no mid-stream unwrap races).
+
+**Evidence:** ws_p402.out — **223 passed / 0 failed** (213 + 10) exit=0; clippy_p402e.out exit=0 `-D warnings`; fmt clean. Commit `feat(p4-02)`.
