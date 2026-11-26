@@ -1,6 +1,6 @@
 # WebSocket Transport Spec — Remote Studio
 
-Crate: `websocket-transport` (Phase 4). Library: tokio-tungstenite 0.30 (D-006). Status: PLANNED.
+Crate: `websocket-transport` (Phase 4). Library: tokio-tungstenite 0.30 (D-006). Status: DONE (P4-03, 9 tests; tcp-transport dial/read deadlines in `tcp-transport`).
 
 ## Purpose
 Transport for RFB (and future protocols) over WS/WSS — e.g. noVNC-style gateways.

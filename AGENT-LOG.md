@@ -347,3 +347,15 @@ Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS
 **Test-structure lesson (from rfb-protocol P4-01):** fixture peers park in `pump_client_messages(1000)` after serving, so the client drives timing; asserting after `drop(client)` + join gives deterministic event counts (no mid-stream unwrap races).
 
 **Evidence:** ws_p402.out — **223 passed / 0 failed** (213 + 10) exit=0; clippy_p402e.out exit=0 `-D warnings`; fmt clean. Commit `feat(p4-02)`.
+
+## A-20 — 2026-11-27 — P4-03: transports (tcp-transport + websocket-transport)
+
+**tcp-transport (4 tests):** dial with timeout (Timeout on unreachable TEST-NET), addr validation (missing/invalid port → InvalidInput), nodelay set, echo + clean close, read_deadline → Timeout (server socket parked so EOF can't fake the result).
+
+**websocket-transport (9 tests):** tokio-tungstenite 0.30 + rustls (webpki roots). `WsStream: AsyncRead+AsyncWrite` — binary frames reassembled to an ordered byte stream (message boundary ≠ RFB boundary, proven by 1..3-byte artificial splits mid-header/mid-payload); writes chunked to max_frame with a BOUNDED 32-command queue (try_reserve → Pending = real backpressure, asserted by a never-reading server); text frame on binary channel = ProtocolViolation verbatim ("text frame on binary channel") and CLOSES the transport; close frame → clean EOF; pump task auto-pongs peer pings; client heartbeat pings on interval and declares death on pong timeout (both directions tested: answered pings keep a zero-traffic session alive 600 ms @30 ms cadence; silent transport dies at 120 ms). Full VNC session over WS vs the real fixture peer gives byte-identical framebuffer to TCP. WSS: self-signed rcgen cert — TlsMode::Validate fails hard ("certificate" surfaced); TlsMode::PinExact with the true SPKI SHA-256 (x509-parser ASN.1 extract) runs the full session; wrong pin → verbatim "server SPKI pin mismatch". Never a silent bypass (spec §TLS).
+
+**Wire bug found+fixed (read side):** reassembly kept `cursor = pending.len()` after appending a frame — marking fresh bytes consumed before any read; the stream parked Pending with unconsumed bytes in `pending` (first read returned 0 bytes forever). Correct: after dropping the consumed prefix, cursor restarts at 0 (leftover unread + new frame). Found by a standalone wsprobe repro (0-byte hang), fixed, then the full test suite verified.
+
+**Heartbeat timer:** heartbeat arm used a fresh sleep each select! iteration (never firing); replaced with `sleep_until(next_heartbeat)` + re-arm.
+
+**Evidence:** ws_p403.out — **236 passed / 0 failed** (223 + 4 tcp + 9 ws) exit=0; clippy_p403d.out exit=0 `-D warnings`; fmt clean. Commit `feat(p4-03)`.

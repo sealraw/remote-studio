@@ -110,3 +110,8 @@
 - New crate `vnc-engine`: `VncSession` over ANY AsyncRead+AsyncWrite (AR-2) — handshake (VNC-auth/None), optional SetPixelFormat, RGBA framebuffer + dirty-rect tracking, Raw/CopyRect/ZRLE compositing, DesktopResize rebuild, Cursor held for P4-04, ServerCutText events, send_key/pointer/cut_text, typed errors (ProtocolViolation/AuthFailed/Timeout/ConnectionLost).
 - 10 integration tests vs the real RFB fixture: duplex Raw + ZRLE pixel-exact, real TCP loopback session, input round-trip (exactly 4 recorded), cut-text/resize events, incremental-vs-full FBUR proven via fixture records, auth failures both sides.
 - Workspace gates: fmt clean, clippy `-D warnings` exit 0, cargo test 223 passed / 0 failed.
+
+## 2026-11-27 — Phase 4 P4-03: transports
+- New crate `tcp-transport`: dial+read deadlines (Timeout), addr validation (InvalidInput), nodelay, clean close; 4 tests.
+- New crate `websocket-transport`: `WsStream` AsyncRead+AsyncWrite over WS/WSS (tokio-tungstenite 0.30 + rustls/webpki) — binary-only reassembly to a byte stream, size-capped chunked writes, bounded outbound queue (real backpressure), text-frame rejection closes transport, close → EOF, auto-pong + client heartbeat (pong timeout kills), TLS validate/pin-exact/pin-and-validate modes with SPKI SHA-256 (x509-parser); 9 tests incl. full VNC session over WS byte-identical to TCP and self-signed WSS trust/pin paths.
+- Workspace gates: fmt clean, clippy `-D warnings` exit 0, cargo test 236 passed / 0 failed.

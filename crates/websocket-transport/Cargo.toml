@@ -1,0 +1,26 @@
+[package]
+name = "websocket-transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+app-errors = { workspace = true }
+sha2 = "0.10.9"
+x509-parser = "0.18.0"
+bytes = "1.10.1"
+webpki-roots = "0.26.11"
+tokio = { workspace = true, features = ["io-util", "net", "time", "macros", "sync", "rt"] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3.31", default-features = false, features = ["sink"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls-pki-types = "1"
+rand = "0.9.2"
+rcgen = "0.14.10"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "io-util", "net", "time", "macros", "sync"] }
+rustls-pemfile = "2"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+rfb-protocol = { workspace = true }
+vnc-engine = { workspace = true }

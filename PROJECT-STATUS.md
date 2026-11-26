@@ -44,7 +44,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | P3-05 bridge + settings | transfer.concurrency/overwrite.confirm in builtin_defs; 8 JNI exports verified in APK (28 Core_/0 CoreCore), Kotlin Entry/sftpEntries/sftpTransfer; gradle assembleDebug green (2599926) |
 
 ## In-progress modules
-P4-03 transports (tcp + websocket; next in Phase 4).
+P4-04 desktop rendering + input modes (next in Phase 4).
 
 
 ## Blocked modules
@@ -55,10 +55,10 @@ P4-03 transports (tcp + websocket; next in Phase 4).
 | Real VNC server tests | No VNC server available locally | A minimal **real** RFB test server will be implemented as a test fixture (serving a genuine framebuffer) when Phase 4 starts — it is a protocol peer, not a mock of our client code. |
 
 ## Failed tests
-None (223/223 passing after P4-02: 213 + 10 vnc-engine).
+None (236/236 passing after P4-03: 223 + 4 tcp-transport + 9 websocket-transport).
 
 ## Known defects
 None known. (P1-05 found+fixed the vault salt-persistence bug, D-015.)
 
 ## Next milestone
-M9 — P4-03 transports: tcp-transport (port 5900 default) + websocket-transport (tokio-tungstenite WS+WSS, binary frames, fragmentation→byte stream, ping/pong, rustls TOFU/pinned per websocket-spec).
+M10 — P4-04 desktop rendering + input: framebuffer → dirty-rect consumer; touch modes direct (absolute) / trackpad (relative+scroll from settings); pinch-zoom local viewport; keysym table (ASCII full, Latin-1 sample, arrows/F1-12/modifiers) with mode→PointerEvent stream tests.

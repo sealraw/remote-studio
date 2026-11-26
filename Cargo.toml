@@ -16,6 +16,8 @@ members = [
     "crates/transfer-engine",
     "crates/rfb-protocol",
     "crates/vnc-engine",
+    "crates/tcp-transport",
+    "crates/websocket-transport",
 ]
 
 [workspace.package]
@@ -44,6 +46,8 @@ file-manager = { path = "crates/file-manager" }
 transfer-engine = { path = "crates/transfer-engine" }
 rfb-protocol = { path = "crates/rfb-protocol" }
 vnc-engine = { path = "crates/vnc-engine" }
+tcp-transport = { path = "crates/tcp-transport" }
+websocket-transport = { path = "crates/websocket-transport" }
 
 [profile.release]
 lto = "thin"
