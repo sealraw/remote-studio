@@ -101,7 +101,26 @@ Statuses: NOT STARTED / IN PROGRESS / DONE / BLOCKED. Every task lists dependenc
   - Acceptance: exec returns the real exit code of `expr` commands vs the fixture; history rows visible via `HistoryRepo::recent` after manager flows; forward test completes an HTTP request through the SSH tunnel; workspace gates green; assembleDebug; commit `feat(p2-06)`.
 
 ## Phases 3–10
-Detailed task breakdowns are authored at each phase entry (kept out of this file until their interfaces are established — directive §5/§23 forbids speculative filler).
+## Phase 3 — SFTP (sftp-spec.md)
+
+- P3-01 sftp-engine: SFTP protocol client over the SSH engine. New crate `sftp-engine` (protocol only, AR-2). Opens a dedicated `channel_open_session` + `request_subsystem("sftp")` on the parked `russh::client::Handle` (NOT a terminal channel), wraps `russh_sftp::client::SftpSession::new(channel.into_stream())`.
+  - Output: `SftpEngine { db, vault }` with `open(profile_id) -> SftpSessionHandle` (parks `SftpSession` per profile, one SFTP session per profile; terminal sessions stay independent); `is_open`, `close`.
+  - Typed error mapping: russh-sftp `StatusCode` → app ErrorCode (`NoSuchFile`→NotFound, `PermissionDenied`→PermissionDenied, `Failure`→SftpFailed, timeout→Timeout) with server message preserved verbatim in `AppError.message`.
+  - Non-goals: no UI, no queue, no transfer logic, no terminal coupling.
+  - Acceptance: real sshd loopback — init/version handshake, canonicalize, mkdir/create/read/write/remove round-trip; status-code mapping proven with a real permission-denied (chmod 000 file via sshd).
+- P3-02 file-manager: operations layer over `sftp-engine`. New crate `file-manager`.
+  - Output: `list(dir, ListOptions{show_hidden, sort, follow_symlinks})` → `DirEntryVec` with size/perms octal/owner/group/mtime/type/symlink-target (from `read_dir` + `symlink_metadata`/`read_link`); `mkdir`/`create_file`/`rename`/`move`/`delete` (recursive delete counts entries before deleting — caller passes confirmation count); `chmod`/`chown` via set_metadata where server permits; `stat`/`symlink_stat`.
+  - Path safety: absolute-path normalization; `..` components rejected (SFTP is server-rooted; UI sandbox optional per profile — out of scope P3); symlink targets reported, never followed implicitly for delete.
+  - Acceptance vs real sshd: list incl. hidden + symlink entries with resolved target, mkdir/rename/move/delete round-trips, permission-denied → typed error with server message, chmod round-trip.
+- P3-03 transfer-engine: queue + resume + overwrite policy. New crate `transfer-engine`.
+  - Output: `TransferQueue` — bounded concurrency (default 3, settings `transfer.concurrency`), states Queued→Running→{Done,Failed,Cancelled}, progress events (bytes/total/rate) on EventBus, cancellation; download = read-from-offset resume (`open_with_flags(READ)`, `start_seek(offset)`, size reconciliation vs remote stat), upload = append-from-offset (`APPEND|WRITE|CREATE`), unsupported/size-mismatch → explicit restart choice surfaced (never silently restart, never fake resume); overwrite policy confirm-on-overwrite with size+mtime conflict surfacing.
+  - Non-goals: checksum verification (server-side hashing needs shell exec — deferred; surfaced Unavailable when requested), no editor UI.
+  - Acceptance vs real sshd: upload/download round-trip with byte-exact content, progress events observed, cancel mid-transfer works, kill mid-download then resume produces identical bytes (real partial state), queue caps concurrency at limit (observed with slow reads), overwrite conflict surfaced.
+- P3-04 remote editor flow: download-temp/edit/save with conflict detection per sftp-spec §10 (re-stat remote; mtime/size change → conflict {overwrite|re-download|cancel}; temp+atomic rename via posix-rename extension when detected, documented non-atomic fallback otherwise; post-verify stat size + perms restored). Bridge + Kotlin follow in the same milestone.
+  - Acceptance: conflict detected via real remote modification mid-edit; atomic path verified on OpenSSH (posix-rename@openssh.com); perms restored.
+- P3-05 UI file browser + bridge surface (JNI): list/navigate/mkdir/rename/delete + transfer progress events to Kotlin; settings `transfer.concurrency` + `transfer.overwrite.confirm` wired from settings_defs.
+
+Further phase breakdowns are authored at each phase entry (kept out of this file until their interfaces are established — directive §5/§23 forbids speculative filler).
 
 ## Commit discipline
 Every DONE task group = git commit with conventional message; control files updated in the same commit.

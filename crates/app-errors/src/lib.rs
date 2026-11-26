@@ -50,6 +50,10 @@ pub enum ErrorCode {
     SettingsInvalid,
     /// Resource limit reached (sessions, queue capacity, …).
     ResourceLimit,
+    /// Remote refused the operation (SFTP permission denied, server ACL).
+    PermissionDenied,
+    /// SFTP/remote file operation failed server-side (status Failure et al).
+    SftpFailed,
     /// Feature requested but not implemented (honest unsupported signal).
     NotImplemented,
 }

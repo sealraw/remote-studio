@@ -297,6 +297,8 @@ fn error_code_tag(code: app_errors::ErrorCode) -> &'static str {
         IllegalTransition => "IllegalTransition",
         SettingsInvalid => "SettingsInvalid",
         ResourceLimit => "ResourceLimit",
+        PermissionDenied => "PermissionDenied",
+        SftpFailed => "SftpFailed",
         NotImplemented => "NotImplemented",
         _ => "Internal",
     }
