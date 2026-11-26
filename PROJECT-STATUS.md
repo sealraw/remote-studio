@@ -9,7 +9,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | 0 — Discovery & Architecture | DONE (control files + full docs tree, evidence in AGENT-LOG A-01…A-03) |
 | 1 — Foundation | DONE (P1-01…P1-06 complete; verification-report in docs/09-release) |
 | 2 — SSH | **DONE** (P2-01…P2-06) |
-| 3 — SFTP | **CORE DONE** (P3-01…P3-03; P3-04 editor flow + P3-05 UI/bridge pending) |
+| 3 — SFTP | **DONE** (P3-01…P3-05) |
 | 4 — VNC | PLANNED |
 | 5 — RDP | PLANNED (evaluation-gated, D-005) |
 | 6 — Network tools | PLANNED |
@@ -40,6 +40,8 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | P3-01 sftp-engine | fresh dial (`dial_for_profile`) + sftp subsystem + SftpSession; TOFU pend→confirm→handshake; byte-exact round-trip; typed PermissionDenied via real /root/.bash_history (AGENT-LOG A-15, cf9bf5c) |
 | P3-02 file-manager | list (hidden/dirs-first/symlink target/perms/mtime), mkdir/rename/move, streamed copy byte-exact, count-gated recursive delete (mismatch→ResourceLimit), chmod round-trip, honest chown refusal, traversal refused (833683f) |
 | P3-03 transfer-engine | bounded queue (cap observed), progress events live, cancel mid-transfer, real partial resume byte-exact, shrunken remote → conflict surfaced, overwrite policies, checksum → NotImplemented (f41e94e) |
+| P3-04 editor flow | download-temp + recorded meta, real mid-edit conflict detected by re-stat, save = temp+rename (remove+rename fallback, D-023), post-verify size + perms restored 0604, cancel leaves remote intact (60f30b5) |
+| P3-05 bridge + settings | transfer.concurrency/overwrite.confirm in builtin_defs; 8 JNI exports verified in APK (28 Core_/0 CoreCore), Kotlin Entry/sftpEntries/sftpTransfer; gradle assembleDebug green (2599926) |
 
 ## In-progress modules
 None (P2-05 next).
@@ -53,7 +55,7 @@ None (P2-05 next).
 | Real VNC server tests | No VNC server available locally | A minimal **real** RFB test server will be implemented as a test fixture (serving a genuine framebuffer) when Phase 4 starts — it is a protocol peer, not a mock of our client code. |
 
 ## Failed tests
-None (163/163 passing after P3-03: previous 152 + sftp-engine 1 lib + 2 sshd integration + file-manager 3 + transfer-engine 5).
+None (164/164 passing after P3-05: previous 163 + file-manager editor-flow test).
 
 ## Known defects
 None known. (P1-05 found+fixed the vault salt-persistence bug, D-015.)

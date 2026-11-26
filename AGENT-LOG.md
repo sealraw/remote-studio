@@ -309,3 +309,15 @@ Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS
 **Test vs real sshd:** 12 B file @0604 — clean save lands content + perms restored; mid-edit server-side modification detected by re-stat; cancel leaves remote bytes; overwrite wins + 0604 restored. 4/4 green (ed2.out).
 
 **Evidence:** /tmp/rsdbg/ed2.out (4/4). Gates: fmt clean.
+
+## A-17 — 2026-11-27 — P3-05: settings + JNI bridge + Kotlin surface
+
+**Settings (2599926):** `transfer.concurrency` (int 1-8, default 3), `transfer.overwrite.confirm` (bool, default true) in `builtin_defs()`; bridge reads concurrency from the settings engine on every queue open.
+
+**sftp_bridge (Android-only module, same pattern as bridge.rs):** 8 JNI exports — sftpOpen (opens the parked SFTP session), sftpList (JSON entries: name/path/kind/size/perms/owner/group/mtime/symlinkTarget), sftpMkdir/sftpDelete/sftpRename (FileManager), sftpChmod, sftpEnqueueTransfer (direction upload|download, overwrite refuse|ask|overwrite, resume; registers a cancel handle, returns {"id":"t-N"}), sftpCancelTransfer (takes the registered handle and cancels). Dedicated 2-worker tokio runtime static (D-019-style isolation; JNI callbacks are synchronous); profile loading via ProfileStore::get (validated), session opens via SftpEngine (dials fresh per profile).
+
+**Kotlin Core:** 8 external funs + Entry data class + sftpEntries() (List<Entry>) + sftpTransfer() (returns id).
+
+**Gotchas fixed:** profile store returns Option<ConnectionProfile> directly (no into_connection_profile); ScopeKey not needed for get_effective(None, None, id); Effective.value is the tagged JSON → `.get("v")`; enqueue's cancel handles live in a bridge-side registry keyed (profile, id); Kotlin object brace placement.
+
+**Evidence:** gradle_p305h.out (BUILD SUCCESSFUL, compileDebugKotlin+packageDebug fresh), APK nm: 28 `Core_` (20 old + 8 sftp), 0 `CoreCore`; clippy_p305b.out exit 0; ws_p305b.out 164/164.

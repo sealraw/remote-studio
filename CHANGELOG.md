@@ -1,6 +1,12 @@
 # CHANGELOG — Remote Studio
 
 
+## 2026-11-27 — P3-05: settings + bridge + Kotlin surface for SFTP
+- **Settings:** `transfer.concurrency` (1-8, default 3) and `transfer.overwrite.confirm` (default true) added to builtin definitions; the bridge reads concurrency from the settings engine on every queue open.
+- **JNI bridge (Android):** sftpOpen, sftpList (JSON entries incl. symlink targets + octal perms), sftpMkdir/Delete/Rename/Chmod, sftpEnqueueTransfer (direction, overwrite policy, resume → transfer id), sftpCancelTransfer. Dedicated 2-worker tokio runtime isolates SFTP calls from the terminal service (D-019 pattern).
+- **Kotlin:** 8 externs + Entry data class + sftpEntries()/sftpTransfer() helpers.
+- Verified in the debug APK: 28 `Core_` JNI exports (20 previous + 8 new), 0 stale `CoreCore`; gradle assembleDebug green; workspace 164/164; clippy `-D warnings` clean.
+
 ## 2026-11-27 — P3-04: remote editor flow
 - **EditorSession** (file-manager::editor): download-temp + recorded remote metadata (size/mtime/perms); conflict = re-stat before save (size OR mtime delta) with {Overwrite|ReDownload|Cancel}; save writes a remote temp file and renames over the target — SFTP v3 plain rename fails on existing targets (no posix-rename in russh-sftp 2.4.0), so remove+rename fallback is implemented and documented non-atomic (D-023); post-verify size and restore+verify permissions (rename replaces the inode).
 - Test vs real sshd: clean save + perms 0604 restored, real mid-edit modification detected, cancel leaves remote untouched, overwrite wins, 4/4 green.
