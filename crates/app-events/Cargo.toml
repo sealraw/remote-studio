@@ -1,0 +1,15 @@
+[package]
+name = "app-events"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Typed event bus for Remote Studio (bounded, observable)"
+
+[dependencies]
+app-errors.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["sync", "macros", "rt"] }

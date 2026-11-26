@@ -1,0 +1,91 @@
+# DECISIONS — Remote Studio
+
+Status legend: ACCEPTED / SUPERSEDED / REVISIT.
+
+---
+
+## D-001 — Rust edition 2021
+- **Context:** Toolchain is Rust 1.99.0 (edition 2024 available).
+- **Alternatives:** edition 2021; edition 2024.
+- **Selected:** 2021.
+- **Reasoning:** Boring/safe choice; all selected crates declare `rust-version` ≤ 1.89, so 2021 imposes no constraint we need 2024 for. Avoids churn while external crates still target 2021 idioms.
+- **Consequences:** No 2024-only lint/behavior changes; revisit only if a needed crate requires it.
+- **Date:** 2026-11-26.
+
+## D-002 — Async runtime: Tokio
+- **Context:** Spec recommends Tokio; all protocol crates (russh, tokio-tungstenite, ironrdp-tokio) integrate with it.
+- **Selected:** Tokio 1.x, default features (rt-multi-thread, macros, net, io-util, sync, time, fs, signal, process verified as default-enabled).
+- **Reasoning:** Ecosystem alignment; per-crate feature audit showed defaults already cover our needs.
+- **Consequences:** One runtime everywhere; no cross-runtime bridging.
+- **Date:** 2026-11-26.
+
+## D-003 — Database: rusqlite 0.43 with `bundled` feature
+- **Context:** Spec allows SQLx or rusqlite. Android needs a self-contained SQLite; system libsqlite3 on device varies by OEM/ABI.
+- **Alternatives:** rusqlite+bundled; SQLx; unvendor rusqlite.
+- **Selected:** rusqlite with `bundled` (static SQLite compiled into the cdylib).
+- **Reasoning:** `bundled` removes the NDK system-sqlite linkage problem entirely; SQLx was rejected for Phase 1 because its async/compile-time-query machinery adds build complexity with no benefit for a local embedded DB (queries are dynamic, schema is ours). Access serialized through a small handle type on a dedicated worker; DB ops are sub-millisecond scale.
+- **Consequences:** Larger .so (~1MB); no SQLx compile-time checking; migrations implemented by us (see docs/03-database/database-design.md).
+- **Date:** 2026-11-26.
+
+## D-004 — SSH engine: russh 0.65 (Phase 2)
+- **Context:** Spec recommends russh; evaluated alternatives scarce (thrussh is its predecessor, dead-ish; libssh2-sys = C dependency).
+- **Verified via `cargo info`:** russh 0.65.4, Apache-2.0, MSRV 1.89, maintained (warp-tech), default features `aws-lc-rs, flate2, rsa`; key handling re-exported by russh itself (russh-keys 0.50 is beta/legacy — not adopted).
+- **Selected:** russh, defaults (`aws-lc-rs` crypto backend). Not integrated in Phase 1.
+- **Consequences:** aws-lc-rs adds C sources to the Android build — must verify cargo-ndk cross-compile early in Phase 2; fallback documented: `ring` feature.
+- **Date:** 2026-11-26.
+
+## D-005 — RDP engine: IronRDP 0.17 (Phase 5, evaluation-gated)
+- **Context:** Spec directs evaluation of IronRDP.
+- **Verified:** ironrdp 0.17.0 meta-crate (MIT OR Apache-2.0, Devolutions, actively maintained), ironrdp-tokio 0.12 (MSRV 1.94 — fine on 1.99). Default features only pull `core`+`pdu`; session/graphics/input/rdpsnd are opt-in features.
+- **Selected:** IronRDP for evaluation at Phase 5 entry; compile-check `ironrdp-tokio` for aarch64-android before committing. No RDP promise before that verification.
+- **Consequences:** RDP status stays PLANNED until compile + protocol smoke evidence exists.
+- **Date:** 2026-11-26.
+
+## D-006 — WebSocket transport: tokio-tungstenite 0.30 (Phase 4)
+- **Verified:** 0.30.0, MIT, MSRV 1.85, maintained. TLS via `rustls` features (no openssl on Android).
+- **Selected:** tokio-tungstenite. WS/WSS transport must reassemble ordered byte stream to the RFB parser (message boundary ≠ packet boundary) — enforced in transport design, tested.
+- **Date:** 2026-11-26.
+
+## D-007 — UI framework: Native Android UI (Kotlin + Jetpack Compose) + Rust core over JNI
+- **Context:** Spec requires evaluating Slint, egui/wgpu, native. Directive recommends native + Rust core.
+- **Evaluation:**
+  - egui/wgpu: no integrated Android IME (software keyboard, input-method events), no accessibility tree, wgpu on heterogeneous Android GPUs is a support burden. Rejected.
+  - Slint: real Android backend, but terminal/desktop surfaces would still be custom rendering, and IME/accessibility again weaker than platform stack; adds a non-platform UI stack to maintain.
+  - Native Compose: IME, accessibility, lifecycle, navigation, hardware keyboards all platform-managed; Rust keeps 100% of business logic/protocols via JNI bridge; terminal + remote desktop rendered into `SurfaceView` from Rust framebuffers.
+- **Selected:** Native Android UI (Kotlin, Compose) with Rust core; minimal bridge. This is the directive's recommendation and survives the criteria matrix in docs/01-architecture/android-integration.md.
+- **Consequences:** Kotlin UI code exists (kept thin); bridge discipline required (no business logic in Kotlin).
+- **Date:** 2026-11-26.
+
+## D-008 — Bridge: manual JNI (`jni` crate), not Uniffi (Phase 1)
+- **Context:** Phase 1 bridge surface is small (core status, settings get/set, vault ops, profile CRUD).
+- **Alternatives:** Uniffi codegen; manual JNI.
+- **Selected:** Manual JNI via `jni` crate behind a thin `bridge` module in the cdylib.
+- **Reasoning:** Uniffi adds a codegen/build pipeline into Gradle for a surface we expect to keep < 30 functions; manual JNI is transparent and debuggable. Revisit Uniffi if surface grows past that.
+- **Consequences:** JNI boilerplate in one module; signatures documented in docs/01-architecture/android-integration.md.
+- **Date:** 2026-11-26.
+
+## D-009 — Credential vault crypto: RustCrypto AES-256-GCM + Argon2id, pluggable KeyProvider (Phase 1)
+- **Context:** Secrets must never be plaintext; Android Keystore wrapping on device, passphrase mode on desktop.
+- **Alternatives:** SQLCipher (whole-DB encryption); Android Keystore-only (not cross-platform, key material opaque); app-level envelope encryption.
+- **Selected:** Envelope encryption: vault master key (32B) wraps per-secret AES-256-GCM; master key provided by `KeyProvider` trait — `AndroidKeystoreProvider` (device), `PassphraseKeyProvider` (Argon2id, salted), `SoftKeyProvider` (tests only, explicitly non-production).
+- **Reasoning:** No SQLCipher NDK build burden; audited RustCrypto primitives; whole-DB encryption unnecessary because DB holds only non-secret config + ciphertext blobs (schema separates `credential_metadata` from secrets).
+- **Consequences:** Key loss = vault loss (documented in threat model); export requires explicit user action + re-encryption.
+- **Date:** 2026-11-26.
+
+## D-010 — Android baseline: minSdk 26 (Android 8.0), targetSdk/compileSdk 36
+- **Context:** SDK platforms: android-36 only; build-tools 35.0.0/36.1.0; NDK 27.2.12479018.
+- **Selected:** minSdk 26.
+- **Reasoning:** Compose is comfortable at 26; covers the overwhelming majority of active devices; avoids legacy multidex/support-library paths.
+- **Consequences:** No pre-8.0 support — recorded in known limitations when release docs are written.
+- **Date:** 2026-11-26.
+
+## D-011 — Test infrastructure: local OpenSSH server as first real target
+- **Context:** No external servers provided. Local machine has openssh-server 9.6p1.
+- **Selected:** Integration tests run against a local sshd on loopback (spawned/test fixture with dedicated key + port), not mocks.
+- **Consequences:** Real SSH evidence possible on host; Android runtime verification needs a device/emulator — **external blocker, documented**, other work continues.
+- **Date:** 2026-11-26.
+
+## D-012 — Workspace growth discipline
+- **Context:** Spec lists ~45 crates; directive forbids creating all crates without interfaces.
+- **Selected:** Create crates only when their milestone arrives, each with defined public interface + tests. Phase 1 creates: `app-errors`, `app-events`, `app-db`, `settings-engine`, `credential-vault`, `connection-manager` (includes session manager + engine trait), `remote-studio-core` (cdylib + bridge).
+- **Date:** 2026-11-26.

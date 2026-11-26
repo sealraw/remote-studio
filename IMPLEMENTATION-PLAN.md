@@ -1,0 +1,67 @@
+# IMPLEMENTATION-PLAN — Remote Studio
+
+Statuses: NOT STARTED / IN PROGRESS / DONE / BLOCKED. Every task lists dependencies, expected output, acceptance criteria, test requirements. Task IDs are stable.
+
+## Phase 0 — Discovery & Architecture
+
+### P0-01 Environment inspection — DONE (evidence in AGENT-LOG)
+- Deps: none. Output: environment table (AGENT-LOG A-01). Acceptance: toolchain, SDK, NDK, targets, network, disk, java all probed with real commands. Tests: n/a (probe).
+
+### P0-02 Dependency audit — DONE (DECISIONS.md D-001…D-012)
+- Deps: P0-01. Output: evaluated crates (russh, IronRDP, tokio-tungstenite, rusqlite, tokio, RustCrypto stack) with versions/MSRV/license/features verified via `cargo info`/`cargo add --dry-run`. Acceptance: every critical protocol dependency has a written decision. Tests: resolution dry-runs executed.
+
+### P0-03 Control files — IN PROGRESS
+- PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS.md, CHANGELOG.md, AGENT-LOG.md. Acceptance: present, accurate, synchronized.
+
+### P0-04 Architecture & spec docs — IN PROGRESS
+- docs/00-overview (product requirements, feature matrix pointer), 01-architecture (system, rust-workspace, android-integration, protocol-architecture, connection-manager, event-system), 02-specifications (ssh, sftp, vnc, websocket, rdp, terminal, monitoring, automation), 03-settings (architecture, catalog, schema, precedence), 04-database (database-design, schema-reference, migration-plan), 05-security (threat-model, credential-vault, security-policies, security-test-plan), 06-ui-ux (design-system, navigation-map, screen-specifications, interaction-guidelines), 07-testing (testing-strategy, integration-tests, compatibility-matrix, verification-report), 08-planning (implementation-roadmap, task-breakdown, dependency-map, risk-register), 09-release (build-guide, release-checklist, known-limitations).
+- Acceptance: documents state real decisions; no invented capabilities; each file written when its content is actually decided (not filler).
+
+## Phase 1 — Foundation
+
+### P1-01 Cargo workspace + app-errors + app-events
+- Deps: P0-03, P0-04.
+- Output: workspace with `crates/app-errors` (thiserror-based error taxonomy) and `crates/app-events` (typed event bus: broadcast channels, bounded queues, subscription filtering).
+- Acceptance: `cargo build` + `cargo clippy -- -D warnings` + `cargo fmt --check` clean; unit tests for event bus (ordering, backpressure policy, lagged-receiver behavior) pass.
+- Status: NOT STARTED
+
+### P1-02 app-db + settings-engine
+- Deps: P1-01.
+- Output: `crates/app-db` (rusqlite bundled, migrations framework, integrity check, transactional updates), `crates/settings-engine` (setting definitions with id/type/default/validator/scope, three-scope precedence: server override > protocol profile > global, observable changes).
+- Acceptance: migration test v1→v2 on representative schema; precedence tests; persistence round-trip tests; all green.
+- Status: NOT STARTED
+
+### P1-03 credential-vault
+- Deps: P1-02.
+- Output: `crates/credential-vault` (AES-256-GCM envelope, Argon2id passphrase KDF, KeyProvider trait + Soft/Passphrase providers; AndroidKeystore provider stubbed to provider-trait boundary until device verification possible — clearly marked UNVERIFIED-ON-DEVICE, not fake).
+- Acceptance: round-trip, wrong-passphrase rejection, tamper detection (auth-tag failure), zeroize-on-drop tests pass; no plaintext secret ever hits disk (test asserts DB bytes contain no secret).
+- Status: NOT STARTED
+
+### P1-04 connection-manager (+ session manager core)
+- Deps: P1-01, P1-02, P1-03.
+- Output: `crates/connection-manager` — ConnectionProfile model (typed, validated), ProtocolType, TransportConfig, lifecycle state machine (Disconnected→Connecting→Authenticating→Connected→Reconnecting→Closed), session registry with limits, health/checks, stats plumbing via app-events.
+- Acceptance: state-machine transition tests (including illegal transitions rejected), profile validation tests, registry concurrency tests pass; protocol engines registered via `ProtocolEngine` trait (no engine yet — trait exercised with a loopback test transport).
+- Status: NOT STARTED
+
+### P1-05 Android application shell + JNI bridge
+- Deps: P1-01 (bridge needs cdylib), P1-02…P1-04 for real bindings where available.
+- Output: `apps/android` (Kotlin, Compose, minSdk 26 per D-010), `remote-studio-core` cdylib with `bridge` module (JNI surface: coreVersion, settings get/set, vault status), cargo-ndk cross-compile of aarch64/x86_64-android verified.
+- Acceptance: `cargo ndk -t arm64-v8a -t x86_64 build --release` succeeds; `./gradlew assembleDebug` produces APK (gradle 8.14.3 cached, AGP via network). Instrumented/runtime verification blocked (no device) — documented, not claimed.
+- Status: NOT STARTED
+
+### P1-06 Phase-1 close-out
+- Update all control files + docs to actual state; CHANGELOG + AGENT-LOG entries; milestone commit.
+- Status: NOT STARTED
+
+## Phase 2 — SSH (outline; tasks detailed at phase entry)
+- P2-01 ssh-engine core (russh integration, connect/auth/host-key pipeline) — acceptance: real connection + auth against local sshd (D-011).
+- P2-02 ssh-auth (password/key/keyboard-interactive, agent), key management.
+- P2-03 ssh-terminal engine (PTY, resize, ANSI/UTF-8 state machine `terminal-renderer` core).
+- P2-04 UI: terminal screen over bridge, session tabs.
+- P2-05 known-hosts store + TOFU security flow.
+
+## Phases 3–10
+Detailed task breakdowns are authored at each phase entry (kept out of this file until their interfaces are established — directive §5/§23 forbids speculative filler).
+
+## Commit discipline
+Every DONE task group = git commit with conventional message; control files updated in the same commit.

@@ -1,0 +1,59 @@
+# FEATURE-MATRIX — Remote Studio
+
+Statuses: NOT STARTED / PLANNED / IN PROGRESS / IMPLEMENTED / TESTED / VERIFIED / BLOCKED / DEFERRED.
+Rule: VERIFIED requires runtime evidence recorded in AGENT-LOG; TESTED requires passing tests listed by name. IMPLEMENTED ≠ TESTED ≠ VERIFIED.
+
+| # | Feature | Status | Evidence / Notes |
+|---|---|---|---|
+| 1 | SSH connection (connect, auth, host-key) | PLANNED | Phase 2; russh D-004 |
+| 2 | SSH password auth | PLANNED | Phase 2 |
+| 3 | SSH public-key auth | PLANNED | Phase 2 |
+| 4 | SSH keyboard-interactive auth | PLANNED | Phase 2 |
+| 5 | SSH agent integration | PLANNED | Phase 2 |
+| 6 | Host key verification + known hosts | PLANNED | Phase 2 (TOFU + fingerprints) |
+| 7 | OpenSSH config import | PLANNED | Phase 2 |
+| 8 | Key management (gen/import/export/passphrase) | PLANNED | Phase 2 |
+| 9 | Interactive PTY terminal | PLANNED | Phase 2 |
+| 10 | ANSI/UTF-8 terminal rendering | PLANNED | Phase 2 |
+| 11 | Scrollback / alt-screen / colors | PLANNED | Phase 2 |
+| 12 | Local/remote/dynamic port forwarding | PLANNED | Phase 6 |
+| 13 | SOCKS5 over SSH | PLANNED | Phase 6 |
+| 14 | Jump hosts / ProxyJump | PLANNED | Phase 6 |
+| 15 | Keepalive, compression, cipher prefs | PLANNED | Phase 2 (settings-backed) |
+| 16 | SFTP file browsing | PLANNED | Phase 3 |
+| 17 | SFTP upload/download | PLANNED | Phase 3 |
+| 18 | Transfer queue, resume, progress, cancel | PLANNED | Phase 3 |
+| 19 | File ops (rename/copy/move/delete/mkdir/perms) | PLANNED | Phase 3 |
+| 20 | Remote file editor with conflict detection | PLANNED | Phase 3 |
+| 21 | RFB protocol engine (VNC) | PLANNED | Phase 4 |
+| 22 | VNC TCP transport | PLANNED | Phase 4 |
+| 23 | VNC WebSocket transport (WS) | PLANNED | Phase 4 (D-006) |
+| 24 | VNC Secure WebSocket (WSS) | PLANNED | Phase 4 |
+| 25 | VNC input (keyboard/pointer) + clipboard | PLANNED | Phase 4 |
+| 26 | Desktop rendering + gestures (pinch/pan/touch modes) | PLANNED | Phase 4 |
+| 27 | RDP engine (IronRDP) | PLANNED | Phase 5, evaluation-gated (D-005) |
+| 28 | RDP NLA/CredSSP | PLANNED | Phase 5, gated |
+| 29 | RDP clipboard / dynamic resolution / gateway | PLANNED | Phase 5, per-capability matrix |
+| 30 | Mosh | DEFERRED | Post-core protocols; evaluated at Phase 6 entry |
+| 31 | Telnet | DEFERRED | Phase 6 |
+| 32 | Serial console | DEFERRED | Requires USB host plumbing; Phase 6 decision |
+| 33 | Settings Center (3-scope precedence) | PLANNED | Phase 1 engine, Phase 8 full catalog UX |
+| 34 | Settings search / favorites / reset | PLANNED | Phase 8 |
+| 35 | Credential vault (AES-256-GCM envelope) | PLANNED | Phase 1 (D-009) |
+| 36 | Android Keystore integration | BLOCKED | Provider boundary Phase 1; on-device verification needs device |
+| 37 | Master password / biometric unlock | PLANNED | Biometric needs device verification; engine Phase 1 |
+| 38 | Unified connection manager (lifecycle, reconnection, health) | PLANNED | Phase 1 (P1-04) |
+| 39 | Session manager (registry, limits, cleanup) | PLANNED | Phase 1 (P1-04) |
+| 40 | Event system (typed, bounded, observable) | PLANNED | Phase 1 (P1-01) |
+| 41 | SQLite database + migrations | PLANNED | Phase 1 (P1-02) |
+| 42 | Server monitoring (real metrics via SSH) | PLANNED | Phase 7 |
+| 43 | Process management | PLANNED | Phase 7 |
+| 44 | Network tools (ping/dns/port/traceroute/TLS inspect) | PLANNED | Phase 6 |
+| 45 | Automation (snippets, batch, schedule, approval) | PLANNED | Phase 7 |
+| 46 | Notification engine (Android notifications) | PLANNED | Phase 7 |
+| 47 | Audit log | PLANNED | Phase 7 |
+| 48 | Plugin system | DEFERRED | Post-release extension; explicit decision needed first |
+| 49 | Android app shell (Compose UI) | PLANNED | Phase 1 (P1-05) |
+| 50 | Rust/Android JNI bridge | PLANNED | Phase 1 (P1-05) |
+| 51 | Release APK (signed) | PLANNED | Phase 10 |
+| 52 | Cloud sync | DEFERRED | Spec: optional, never mandatory |

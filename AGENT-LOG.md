@@ -1,0 +1,59 @@
+# AGENT-LOG — Remote Studio
+
+Work log of the autonomous execution agent. Commands, evidence, problems, remaining work.
+
+---
+
+## A-01 — 2026-11-26 — Environment inspection (P0-01)
+
+**Commands executed (real):**
+- `rustc --version` → rustc 1.99.0 (b940084d7 2026-09-28); `cargo --version` → cargo 1.99.0
+- `rustup target list --installed` → aarch64-linux-android, x86_64-linux-android, x86_64-unknown-linux-gnu
+- `ls ~/android-sdk` → build-tools (35.0.0, 36.1.0), cmdline-tools/latest, licenses, ndk/27.2.12479018, platform-tools, platforms/android-36
+- `which cargo-ndk` → /home/agentuser/.cargo/bin/cargo-ndk (present)
+- `java -version` → OpenJDK 21.0.12 (Ubuntu 24.04)
+- `df -h .` → 8.0 GB free; `nproc` → 2; memory 7 GB total
+- `curl -sI https://crates.io/api/v1/crates/russh` → 403 by anti-bot but **registry functional**: `cargo search serde` OK (26,400 crates), `cargo info` OK
+- `dpkg -l openssh-server` → 1:9.6p1-3ubuntu13.15 installed; `sshd`, `ssh-keygen`, `openssl` present
+- Gradle: wrapper dist **gradle-8.14.3** already cached in `~/.gradle/wrapper/dists`; `~/.gradle/caches/modules-2` contains androidx artifacts (network for maven confirmed working)
+- Git: repo had zero commits; `user.name/email` unset → configured agent identity, empty root commit created (441f893)
+
+**Conclusions:** Rust-first + cargo-ndk path fully supported; Android toolchain present (android-36, NDK r27c); gradle buildable offline-ish; local sshd enables real SSH integration tests (D-011); 8 GB disk → keep `bundled` SQLite + avoid duplicate target trees where possible; 2 CPU cores → build times modest, prefer incremental.
+
+**Problems:** crates.io website/API blocks curl (403) — irrelevant; cargo index works.
+
+---
+
+## A-02 — 2026-11-26 — Dependency audit (P0-02)
+
+Verified via `cargo info` (registry data, not memory):
+
+| Crate | Version | License | MSRV | Notes |
+|---|---|---|---|---|
+| russh | 0.65.4 | Apache-2.0 | 1.89 | defaults: aws-lc-rs, flate2, rsa; warp-tech maintained |
+| russh-keys | 0.50.0-beta.7 | — | — | beta/legacy → NOT adopted (russh re-exports key handling) |
+| ironrdp (meta) | 0.17.0 | MIT OR Apache-2.0 | 1.89 | defaults: core, pdu only; session/graphics opt-in |
+| ironrdp-tokio | 0.12.0 | — | 1.94 | OK on 1.99 |
+| tokio-tungstenite | 0.30.0 | MIT | 1.85 | TLS via rustls features |
+| rusqlite | 0.43.0 | MIT | 1.89 | `bundled` feature verified available |
+| tokio | 1.54.1 | — | — | defaults verified: rt-multi-thread, macros, net, io-util, sync, time, fs, signal, process |
+| thiserror | 2.0.21 | — | — | — |
+| serde/serde_json | 1.0.229 / 1.0.154 | — | — | derive feature |
+| argon2 | 0.6.0 | — | — | defaults: rand_core, zeroize |
+| aes-gcm | 0.11.1 | — | — | — |
+| secrecy | 0.10.3 | — | — | SecretString |
+| zeroize | 1.9.2 | — | — | — |
+| rand | 0.10.4 | — | — | — |
+| hex | 0.4.3 | — | — | — |
+
+Resolution dry-runs (`cargo add --dry-run`) executed for every selected crate — all resolve from crates.io. Decisions recorded in DECISIONS.md D-001…D-012.
+
+**Remaining for later phases:** verify aws-lc-rs cross-compiles for aarch64-android (early Phase 2 gate); IronRDP compile gate at Phase 5 entry.
+
+---
+
+## A-03 — 2026-11-26 — Phase 0 documentation & control files (P0-03, P0-04)
+
+Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS.md, CHANGELOG.md, AGENT-LOG.md (this file), docs tree per directive §4 (00-overview … 09-release), seeded with real decisions only.
+
+**Problems:** none. **Remaining:** Phase 1 implementation (P1-01…P1-06).
