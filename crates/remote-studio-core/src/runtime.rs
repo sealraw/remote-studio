@@ -20,6 +20,7 @@ pub struct Runtime {
     settings: SettingsEngine,
     vault: Arc<Vault>,
     manager: ConnectionManager,
+    engine: Arc<ssh_engine::SshEngine>,
 }
 
 impl Runtime {
@@ -38,11 +39,9 @@ impl Runtime {
         let vault = Arc::new(Vault::new(db.clone(), bus.clone()));
         // Real engines register here at startup; ssh-engine is the first
         // (P2-01). Additional protocols register as their milestones land.
+        let ssh_engine_handle = Arc::new(ssh_engine::SshEngine::new(db.clone(), vault.clone()));
         let mut engines = EngineRegistry::default();
-        engines.register(Arc::new(ssh_engine::SshEngine::new(
-            db.clone(),
-            vault.clone(),
-        )));
+        engines.register(ssh_engine_handle.clone());
         let registry = connection_manager::SessionRegistry::new(bus.clone(), 0);
         let manager = ConnectionManager::new(
             db.clone(),
@@ -60,6 +59,7 @@ impl Runtime {
             settings,
             vault,
             manager,
+            engine: ssh_engine_handle,
         })
     }
 
@@ -84,6 +84,11 @@ impl Runtime {
     }
 
     /// Connection manager.
+    /// The SSH engine (P2-04 terminal service construction).
+    pub fn ssh_engine(&self) -> &Arc<ssh_engine::SshEngine> {
+        &self.engine
+    }
+
     pub fn manager(&self) -> &ConnectionManager {
         &self.manager
     }

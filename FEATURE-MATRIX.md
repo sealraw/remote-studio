@@ -46,8 +46,8 @@ Rule: VERIFIED requires runtime evidence recorded in AGENT-LOG; TESTED requires 
 | 39 | Session manager (registry, limits, cleanup) | DONE | SessionRegistry: limits (`SessionLimit`), stale detection, EventBus lifecycle events; manager end-to-end tests |
 | 40 | Event system (typed, bounded, observable) | DONE | app-events 0.1; 7 bus tests |
 | 41 | SQLite database + migrations | DONE | app-db 0.1; embedded forward-only migrations, repos; 16 tests |
-| 49 | Android app shell (Compose UI) | DONE | apps/android (Kotlin 2.0.21, Compose via BOM 2024.12.01, minSdk 26/targetSdk 36); MainActivity + Core.kt binding layer; debug APK assembled (15.0 MB, both ABIs packaged) |
-| 50 | Rust/Android JNI bridge | DONE | remote-studio-core cdylib: 8 JNI exports (nativeInit/Close, coreVersion, settingsGet/Set, vaultStatus/Unlock, eventPump pull-drain) verified via `nm -D` on arm64-v8a+x86_64 .so; runtime-on-device verification blocked (no device) |
+| 49 | Android app shell (Compose UI) | DONE | apps/android (Kotlin 2.0.21, Compose via BOM 2024.12.01, minSdk 26/targetSdk 36); P2-04: vault unlock/create screens, host list + create form, terminal view (100 ms snapshot poll, monospace grid, real cursor block, session tabs); debug APK 29.7 MB both ABIs |
+| 50 | Rust/Android JNI bridge | DONE | remote-studio-core cdylib: P1 8 exports + P2-04 9 exports (vaultCreate, profileList/Create, terminalConnect/Input/Resize/Screen/Close/Sessions), pull-based JSON (D-014); **defect fixed P2-04**: class mangling `CoreCore`→`Core` (old exports could never bind on device); packaged-APK .so: 17 correct exports, 0 CoreCore; runtime-on-device verification still blocked (no device) |
 | 44 | Network tools (ping/dns/port/traceroute/TLS inspect) | PLANNED | Phase 6 |
 | 45 | Automation (snippets, batch, schedule, approval) | PLANNED | Phase 7 |
 | 46 | Notification engine (Android notifications) | PLANNED | Phase 7 |
@@ -55,3 +55,5 @@ Rule: VERIFIED requires runtime evidence recorded in AGENT-LOG; TESTED requires 
 | 48 | Plugin system | DEFERRED | Post-release extension; explicit decision needed first |
 | 51 | Release APK (signed) | PLANNED | Phase 10 |
 | 52 | Cloud sync | DEFERRED | Spec: optional, never mandatory |
+| 53 | Profile management UI (create/list) | PARTIAL | P2-04: list + password-auth create over bridge (host/name/port/username/password → vault secret); key-auth UI + edit/delete P2-05+ |
+| 54 | Terminal screen + session tabs | TESTED | P2-04: TerminalService (owned tokio rt) — connect per profile, input, resize, close; snapshot = true renderer grid (cursor/scrollback/text); 100 ms poll UI, monospace grid + cursor block, tabs; 3 host tests vs real sshd (echo round-trip through service) |

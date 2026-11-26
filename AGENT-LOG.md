@@ -213,3 +213,26 @@ Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS
 **Honest caveats:** DECSTBM scroll regions not tracked (full-screen scroll model) — shells that only scroll within regions will render at full-screen granularity; alt-screen, bracketed paste, mouse reporting, OSC 8 hyperlinks are not implemented (P2-04+ scope). Agent-forwarding channels unaffected.
 
 **Problems found & fixed:** test expectation "worldo" was wrong (CR+overwrite leaves unwritten col blank); scroll_up wrongly moved the cursor up instead of keeping it on the bottom row; fresh-parser-per-feed loses split escape sequences → Emulator introduced.
+
+## A-12 — 2026-11-27 — P2-04: terminal UI over bridge + session tabs (+ JNI naming defect fix)
+
+**Scope:** Rust TerminalService + bridge surface (profiles/vaultCreate/terminal*) + Kotlin UI (vault flow, profile CRUD, terminal with tabs). Defect fix required for any on-device use.
+
+**Defect found & fixed (JNI class mangling):** P1-05 exported `Java_dev_remotestudio_core_CoreCore_*` but Kotlin `object Core` in package `dev.remotestudio.core` compiles to JVM class `dev.remotestudio.core.Core` — the correct prefix is `Java_dev_remotestudio_core_Core_`. Every P1-05 "verified export" was unloadable on device (UnsatisfiedLinkError); `nm -D` checks proved existence, not bindability. All 8 old exports renamed + 9 new ones added with the correct prefix; verified in the packaged APK .so: 17 `Java_dev_remotestudio_core_Core_*` exports, 0 `CoreCore`.
+
+**Rust:**
+- `SshEngine::attempt` now parks the russh handle under the **profile id** (was a private random session id invisible to callers — `ConnectionManager::connect` keys registry/lifecycle/UI by profile, so the terminal service can claim `take_session_for_profile`). `session_ids()` semantics updated; `take_session_for_profile` alias added.
+- `remote-studio-core/src/terminal.rs`: `TerminalService` owns a private multi-thread tokio runtime (JNI calls are synchronous; core had no runtime before). `connect(profile_id, manager)` = real `manager.connect` (registry + lifecycle + events) → claim parked handle → `TerminalSession::open(80x24)`; `input/resize/snapshot/close/list/remove`; `ScreenSnapshot` = real renderer state (cols/rows/cursor/scrollback/text_lines + drained Rendered/Closed counts). SSH engine handle exposed from `Runtime::ssh_engine()`.
+- Bridge (all pull-based JSON per D-014): `vaultCreate`, `profileList` (no secrets), `profileCreate` (password → real vault secret → `AuthConfig::Password`; honest `[VaultLocked] …` / `[ProfileInvalid] …` error tags), `terminalConnect/Input/Resize/Screen/Close/Sessions`.
+
+**Kotlin (`dev.remotestudio.*`):**
+- `Core.kt`: 9 new external bindings + typed `profiles()`/`screen()` wrappers over the JSON.
+- `MainActivity.kt` (3 real screens, no fakes): vault unlock/create → host list + create form (name/host/port/username/password) → terminal view: live session from `terminalConnect`, 100 ms poll of `terminalScreen`, monospace grid render with block cursor at the real renderer cursor position, IME Send appends `\r`, Close → `terminalClose`. `kotlinx-coroutines-android` added for the poll dispatcher.
+
+**Test evidence:**
+- remote-studio-core integration: **3/3** `terminal_service` tests vs the real sshd fixture — connect→output rendered, echo round-trip `echo svc-$((6*7))` → "svc-42" through the service, resize 120x40 accepted, unknown profile → `NotFound`, input-after-close → `NotFound`.
+- ssh-engine regression after parking change: 12 lib + 10 sshd integration green.
+- Workspace: **147/147**; fmt clean; clippy `-D warnings` clean.
+- Android: `scripts/build-android.sh debug` → cargo-ndk (arm64-v8a + x86_64) + gradle assembleDebug exit 0; APK 29.7 MB; javap shows all 15 native methods on `dev.remotestudio.core.Core`; packaged .so exports match the Kotlin class prefix.
+
+**Honest caveats:** terminal UI renders glyphs/geometry only (SGR colors exist in the grid but are not yet painted in Compose); snapshot poll is pull (no push pump); key-auth profile creation, known-hosts TOFU prompt UI, and foreground-service keepalive are P2-05+ scope; scroll regions/alt-screen caveats from A-11 still stand.

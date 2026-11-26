@@ -118,3 +118,18 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - Rationale: username is required for every network protocol, is NOT a secret, and Strict/TOFU + connect UX need it without an unlocked vault. Storing it in auth_json (encrypted ref payload) would (a) couple plaintext reads to vault unlock and (b) keep it invisible to SQL-level tooling/backups. auth_json stays secret-references-only.
 - Schema: `ALTER TABLE connection_profiles ADD COLUMN username TEXT NOT NULL DEFAULT ''` — legacy rows load with ''; model validation (1..=64 after trim) rejects empty at load time, so stale rows error honestly instead of silently dialing as the wrong user. No fabricated backfill.
 - Engine: `SshEngine` uses `profile.username` for all auth methods; P2-01's test-only hardcoded `rstest` helper is removed.
+
+## D-018 — ssh-engine parks connection handles under the profile id
+- `SshEngine::attempt` inserts the russh handle keyed by the profile id the manager passed in, not by an engine-private random id. `ConnectionManager::connect` keys registry/lifecycle/UI state by profile, so downstream consumers (TerminalService P2-04) claim `take_session_for_profile` deterministically. One handle parked per profile (a new attempt replaces a stale one).
+- Rejected: returning session ids through `AttemptOutcome` — would change the shared `ProtocolEngine` trait for every engine just for SSH.
+- Date: 2026-11-27.
+
+## D-019 — TerminalService owns a private tokio runtime
+- The JNI thread is a synchronous foreign thread; the core crate previously had no async runtime. `TerminalService::new` builds a dedicated multi-thread runtime (2 workers); each public method `block_on`s it.
+- Rejected: pushing a runtime handle out to Kotlin — JNI signatures are fixed and Kotlin must stay logic-free; cost is one small runtime per process, acceptable for a UI service.
+- Date: 2026-11-27.
+
+## D-020 — Screen snapshots are plain text + geometry; colors come later
+- `ScreenSnapshot` carries `text_lines` (attribute-stripped), cursor, grid size, scrollback length, drained event counts. The renderer grid holds full SGR attributes (P2-03); the P2-04 Compose view paints glyphs only.
+- Rejected: per-cell colors in every snapshot — would triple the JSON payload for the first UI milestone; tracked as explicit follow-up, not silently dropped.
+- Date: 2026-11-27.

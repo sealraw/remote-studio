@@ -1,6 +1,14 @@
 # CHANGELOG — Remote Studio
 
 
+## 2026-11-27 — P2-04: terminal UI over bridge + session tabs (JNI naming fix)
+- New `TerminalService` in remote-studio-core: owned tokio runtime; real connect flow per profile, PTY sessions, input/resize/snapshot/close; snapshots are the true renderer grid state (cursor, scrollback, text lines).
+- ssh-engine now parks connection handles under the profile id so services can claim them after `ConnectionManager::connect`.
+- JNI defect fixed: all exports renamed `Java_dev_remotestudio_core_CoreCore_*` → `Java_dev_remotestudio_core_Core_*` (Kotlin `object Core` compiles to `dev.remotestudio.core.Core`; the old names could never bind on device). Verified in the packaged APK .so: 17 correct exports, 0 `CoreCore`.
+- New bridge surface: `vaultCreate`, `profileList`, `profileCreate` (password → vault secret → AuthConfig::Password), `terminalConnect/Input/Resize/Screen/Close/Sessions` — pull-based JSON, honest error tags.
+- Kotlin UI: vault unlock/create flow, host list + create form, terminal view with session tabs, 100 ms snapshot poll, monospace grid render with real cursor block, IME send appends \r.
+- Tests: 3 new `terminal_service` host tests vs real sshd (echo round-trip through the service, resize, honest failures). Workspace 147/147; gradle assembleDebug green; AGENT-LOG A-12.
+
 ## 2026-11-26 — P2-03: ssh-terminal engine + terminal-renderer
 - New crate `terminal-renderer`: genuine ANSI/UTF-8 state machine (vte 0.13) rendering into a cell grid — SGR colors (16/256/RGB fg+bg) + text styles, cursor movement, ED/EL/ICH/DCH/ECH/IL/DL, DECSC/DECRC, C0 controls, DECAWM wrap, LF scroll into a scrollback ring, resize with content preservation. `Emulator` keeps parser state across chunked reads (a fresh parser per chunk silently drops split escape sequences — tested).
 - New crate `ssh-terminal`: `TerminalSession::open` takes the parked russh handle from `SshEngine::take_session`, opens a session channel, requests a real PTY (xterm-256color) + shell, and pumps: server output → renderer → `Rendered` events; user `Input` → channel data; `Resize` → `window_change` + local grid resize; `Close` → eof/close → `Closed` events. Honest failure mapping, no fallbacks.

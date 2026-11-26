@@ -106,6 +106,13 @@ impl SshEngine {
         self.sessions.lock().await.keys().cloned().collect()
     }
 
+    /// Claims the handle parked for `profile_id` (P2-04 terminal service:
+    /// `ConnectionManager::connect` drives the engine per profile, so the
+    /// parked key is the profile id, not the manager's own session id).
+    pub async fn take_session_for_profile(&self, profile_id: &str) -> Option<Handle<SshHandler>> {
+        self.take_session(profile_id).await
+    }
+
     fn client_config(timeouts: &connection_manager::profile::TimeoutConfig) -> Arc<client::Config> {
         client::Config {
             inactivity_timeout: Some(
@@ -130,8 +137,14 @@ impl ProtocolEngine for SshEngine {
 
     async fn attempt(&self, profile_id: &str) -> AttemptOutcome {
         match self.run_attempt(profile_id).await {
-            Ok((session_id, handle)) => {
-                self.sessions.lock().await.insert(session_id, handle);
+            Ok((_session_id, handle)) => {
+                // Park under the profile id: ConnectionManager::connect keys
+                // everything (registry, lifecycle, UI) by profile, so the
+                // P2-04 terminal service claims the handle per profile.
+                self.sessions
+                    .lock()
+                    .await
+                    .insert(profile_id.to_string(), handle);
                 AttemptOutcome::Connected
             }
             Err(e) => AttemptOutcome::Failed(e.code),

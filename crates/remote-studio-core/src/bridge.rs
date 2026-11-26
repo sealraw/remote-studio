@@ -41,7 +41,7 @@ fn jstring_from<'local>(env: &mut JNIEnv<'local>, s: &str) -> JString<'local> {
 /// Starts the core runtime against `dataDir`. Returns a handle (> 0).
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_dev_remotestudio_core_CoreCore_nativeInit(
+pub extern "system" fn Java_dev_remotestudio_core_Core_nativeInit(
     env: &mut JNIEnv,
     _class: JClass,
     data_dir: JString,
@@ -73,7 +73,7 @@ pub extern "system" fn Java_dev_remotestudio_core_CoreCore_nativeInit(
 /// Releases the runtime (process teardown; sessions are DB-recoverable).
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_dev_remotestudio_core_CoreCore_nativeClose(
+pub extern "system" fn Java_dev_remotestudio_core_Core_nativeClose(
     _env: &mut JNIEnv,
     _class: JClass,
 ) {
@@ -83,7 +83,7 @@ pub extern "system" fn Java_dev_remotestudio_core_CoreCore_nativeClose(
 /// `coreVersion(): String`
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_dev_remotestudio_core_CoreCore_coreVersion<'local>(
+pub extern "system" fn Java_dev_remotestudio_core_Core_coreVersion<'local>(
     env: &mut JNIEnv<'local>,
     _class: JClass,
 ) -> JString<'local> {
@@ -103,7 +103,7 @@ fn null_jstring<'local>() -> JString<'local> {
 /// `settingsGet(id): String` — JSON envelope `{"id":..,"value":{tagged},"from":scope}`.
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_dev_remotestudio_core_CoreCore_settingsGet<'local>(
+pub extern "system" fn Java_dev_remotestudio_core_Core_settingsGet<'local>(
     env: &mut JNIEnv<'local>,
     _class: JClass,
     id: JString,
@@ -139,7 +139,7 @@ pub extern "system" fn Java_dev_remotestudio_core_CoreCore_settingsGet<'local>(
 /// `settingsSet(id, json): void` — JSON tagged value validated in Rust.
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_dev_remotestudio_core_CoreCore_settingsSet(
+pub extern "system" fn Java_dev_remotestudio_core_Core_settingsSet(
     env: &mut JNIEnv,
     _class: JClass,
     id: JString,
@@ -182,7 +182,7 @@ pub extern "system" fn Java_dev_remotestudio_core_CoreCore_settingsSet(
 /// `vaultStatus(): Int` — 0 uninitialized, 1 unlocked, 2 locked.
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_dev_remotestudio_core_CoreCore_vaultStatus(
+pub extern "system" fn Java_dev_remotestudio_core_Core_vaultStatus(
     _env: &mut JNIEnv,
     _class: JClass,
 ) -> jint {
@@ -195,7 +195,7 @@ pub extern "system" fn Java_dev_remotestudio_core_CoreCore_vaultStatus(
 /// `vaultUnlock(passphrase): void`
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_dev_remotestudio_core_CoreCore_vaultUnlock(
+pub extern "system" fn Java_dev_remotestudio_core_Core_vaultUnlock(
     env: &mut JNIEnv,
     _class: JClass,
     passphrase: JString,
@@ -224,7 +224,7 @@ pub extern "system" fn Java_dev_remotestudio_core_CoreCore_vaultUnlock(
 /// must not pretend to be async before it exists.
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_dev_remotestudio_core_CoreCore_eventPump<'local>(
+pub extern "system" fn Java_dev_remotestudio_core_Core_eventPump<'local>(
     env: &mut JNIEnv<'local>,
     _class: JClass,
 ) -> JString<'local> {
@@ -245,4 +245,411 @@ pub extern "system" fn Java_dev_remotestudio_core_CoreCore_eventPump<'local>(
     }
     let s = serde_json::to_string(&events).unwrap_or_else(|_| "[]".into());
     jstring_from(env, &s)
+}
+
+// ---------------------------------------------------------------------------
+// P2-04 additions: terminal sessions, profiles, vault bootstrap.
+// Pull-based JSON like the P1 surface; the terminal service owns its tokio
+// runtime because JNI callbacks are synchronous.
+// ---------------------------------------------------------------------------
+
+static TERMINAL: Mutex<Option<Arc<crate::terminal::TerminalService>>> = Mutex::new(None);
+
+fn terminal_service() -> app_errors::AppResult<Arc<crate::terminal::TerminalService>> {
+    // Lazy build on first use (runtime must exist first).
+    {
+        let guard = TERMINAL.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(svc) = guard.as_ref() {
+            return Ok(svc.clone());
+        }
+    }
+    let rt = take_runtime()?;
+    let svc = Arc::new(crate::terminal::TerminalService::new(
+        rt.ssh_engine().clone(),
+    ));
+    let mut guard = TERMINAL.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.is_none() {
+        *guard = Some(svc.clone());
+    }
+    Ok(guard.clone().expect("just set"))
+}
+
+fn error_code_tag(code: app_errors::ErrorCode) -> &'static str {
+    use app_errors::ErrorCode::*;
+    match code {
+        Internal => "Internal",
+        InvalidInput => "InvalidInput",
+        NotFound => "NotFound",
+        AlreadyExists => "AlreadyExists",
+        VaultLocked => "VaultLocked",
+        VaultKeyCheckFailed => "VaultKeyCheckFailed",
+        VaultIntegrity => "VaultIntegrity",
+        ProfileInvalid => "ProfileInvalid",
+        ConnectFailed => "ConnectFailed",
+        AuthFailed => "AuthFailed",
+        HostKeyRejected => "HostKeyRejected",
+        Timeout => "Timeout",
+        Cancelled => "Cancelled",
+        ConnectionLost => "ConnectionLost",
+        ProtocolViolation => "ProtocolViolation",
+        Database => "Database",
+        SessionLimit => "SessionLimit",
+        IllegalTransition => "IllegalTransition",
+        SettingsInvalid => "SettingsInvalid",
+        ResourceLimit => "ResourceLimit",
+        NotImplemented => "NotImplemented",
+        _ => "Internal",
+    }
+}
+
+/// `vaultCreate(passphrase): void` — first-run vault initialization.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_vaultCreate(
+    env: &mut JNIEnv,
+    _class: JClass,
+    passphrase: JString,
+) {
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    match env.get_string(&passphrase) {
+        Ok(p) => {
+            if let Err(e) = rt.vault_create(&p.to_string_lossy()) {
+                throw(env, &e.to_string());
+            }
+        }
+        Err(_) => throw(env, "vaultCreate: bad passphrase"),
+    }
+}
+
+/// `profileList(): String` — JSON array of stored profiles (no secrets).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_profileList<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+) -> JString<'local> {
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    match rt.profiles().list() {
+        Ok(list) => {
+            let items: Vec<serde_json::Value> = list
+                .iter()
+                .map(|p| {
+                    serde_json::json!({
+                        "id": p.id,
+                        "name": p.name,
+                        "host": p.host.as_str(),
+                        "port": p.port,
+                        "protocol": p.protocol.tag(),
+                        "username": p.username,
+                    })
+                })
+                .collect();
+            jstring_from(
+                env,
+                &serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()),
+            )
+        }
+        Err(e) => {
+            throw(env, &e.to_string());
+            null_jstring()
+        }
+    }
+}
+
+/// `profileCreate(json): String` — creates a password-auth SSH profile.
+///
+/// Body: `{"name","host","port","username","password"}`. The password goes
+/// into the vault as a real secret; only its id is referenced by the
+/// profile. Returns the profile id. Locked vault → thrown VaultLocked.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_profileCreate<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    body: JString,
+) -> JString<'local> {
+    let raw = match env.get_string(&body) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "profileCreate: bad body");
+            return null_jstring();
+        }
+    };
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let parsed: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            throw(env, &format!("profileCreate: bad JSON: {e}"));
+            return null_jstring();
+        }
+    };
+    let get = |k: &str| parsed.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    let (name, host, username, password) =
+        match (get("name"), get("host"), get("username"), get("password")) {
+            (Some(n), Some(h), Some(u), Some(p)) => (n, h, u, p),
+            _ => {
+                throw(env, "profileCreate: name/host/username/password required");
+                return null_jstring();
+            }
+        };
+    let port = parsed.get("port").and_then(|v| v.as_u64()).unwrap_or(22);
+    if port == 0 || port > 65535 {
+        throw(env, "profileCreate: port out of range");
+        return null_jstring();
+    }
+    let port = port as u16;
+
+    let result = (|| -> app_errors::AppResult<String> {
+        let secret_id = rt.vault().store("password", &name, password.as_bytes())?;
+        use connection_manager::profile::{
+            AuthConfig, ConnectionProfile, HostSpec, ProtocolType, SecurityConfig, TransportConfig,
+        };
+        let profile = ConnectionProfile::new(
+            new_profile_id(),
+            name,
+            HostSpec::parse(&host)?,
+            port,
+            ProtocolType::Ssh,
+            username,
+            AuthConfig::Password { secret_id },
+            TransportConfig::Tcp,
+            SecurityConfig::default(),
+            Default::default(),
+        )?;
+        let id = profile.id.clone();
+        rt.profiles().save(&profile)?;
+        Ok(id)
+    })();
+    match result {
+        Ok(id) => jstring_from(env, &id),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+fn new_profile_id() -> String {
+    // UUID-ish id from the OS RNG (same source as session ids).
+    let mut b = [0u8; 16];
+    let _ = connection_manager::random_bytes(&mut b);
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|x| format!("{x:02x}")).collect() };
+    format!(
+        "{}-{}-{}-{}-{}",
+        hex(&b[0..4]),
+        hex(&b[4..6]),
+        hex(&b[6..8]),
+        hex(&b[8..10]),
+        hex(&b[10..16])
+    )
+}
+
+/// `terminalConnect(profileId): String` — real connect + PTY open.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_terminalConnect<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    profile_id: JString,
+) -> JString<'local> {
+    let pid = match env.get_string(&profile_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "terminalConnect: bad profile id");
+            return null_jstring();
+        }
+    };
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let svc = match terminal_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    match svc.connect(&pid, rt.manager()) {
+        Ok(sid) => jstring_from(env, &sid),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `terminalInput(sessionId, data): void` — UTF-8 keystrokes/paste.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_terminalInput(
+    env: &mut JNIEnv,
+    _class: JClass,
+    session_id: JString,
+    data: JString,
+) {
+    let (sid, bytes) = match (env.get_string(&session_id), env.get_string(&data)) {
+        (Ok(a), Ok(b)) => (
+            a.to_string_lossy().into_owned(),
+            b.to_string_lossy().into_owned().into_bytes(),
+        ),
+        _ => {
+            throw(env, "terminalInput: bad arguments");
+            return;
+        }
+    };
+    let svc = match terminal_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    if let Err(e) = svc.input(&sid, bytes) {
+        throw(env, &e.to_string());
+    }
+}
+
+/// `terminalResize(sessionId, cols, rows): void`
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_terminalResize(
+    env: &mut JNIEnv,
+    _class: JClass,
+    session_id: JString,
+    cols: jint,
+    rows: jint,
+) {
+    let sid = match env.get_string(&session_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "terminalResize: bad session id");
+            return;
+        }
+    };
+    if cols < 2 || rows < 2 || cols > 500 || rows > 300 {
+        throw(env, "terminalResize: size out of range");
+        return;
+    }
+    let svc = match terminal_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    if let Err(e) = svc.resize(&sid, cols as u32, rows as u32) {
+        throw(env, &e.to_string());
+    }
+}
+
+/// `terminalScreen(sessionId): String` — JSON `ScreenSnapshot`.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_terminalScreen<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    session_id: JString,
+) -> JString<'local> {
+    let sid = match env.get_string(&session_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "terminalScreen: bad session id");
+            return null_jstring();
+        }
+    };
+    let svc = match terminal_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    match svc.snapshot(&sid) {
+        Ok(snap) => match serde_json::to_string(&snap) {
+            Ok(s) => jstring_from(env, &s),
+            Err(e) => {
+                throw(env, &format!("terminalScreen: encode: {e}"));
+                null_jstring()
+            }
+        },
+        Err(e) => {
+            throw(env, &e.to_string());
+            null_jstring()
+        }
+    }
+}
+
+/// `terminalClose(sessionId): void`
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_terminalClose(
+    env: &mut JNIEnv,
+    _class: JClass,
+    session_id: JString,
+) {
+    let sid = match env.get_string(&session_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "terminalClose: bad session id");
+            return;
+        }
+    };
+    let svc = match terminal_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    let r = svc.close(&sid);
+    svc.remove(&sid);
+    if let Err(e) = r {
+        // Not found after a remote close is normal teardown — not fatal here.
+        if !sid.is_empty() && e.code != app_errors::ErrorCode::NotFound {
+            throw(env, &e.to_string());
+        }
+    }
+}
+
+/// `terminalSessions(): String` — JSON array of live session ids.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_terminalSessions<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+) -> JString<'local> {
+    let svc = match terminal_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let ids = svc.list();
+    jstring_from(
+        env,
+        &serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into()),
+    )
 }
