@@ -25,7 +25,7 @@ Rule: VERIFIED requires runtime evidence recorded in AGENT-LOG; TESTED requires 
 | 18 | Transfer queue, resume, progress, cancel | PLANNED | Phase 3 |
 | 19 | File ops (rename/copy/move/delete/mkdir/perms) | PLANNED | Phase 3 |
 | 20 | Remote file editor with conflict detection | PLANNED | Phase 3 |
-| 21 | RFB protocol engine (VNC) | PLANNED | Phase 4 |
+| 21 | RFB protocol engine (VNC) | TESTED | P4-01: `rfb-protocol` — 3.3/3.7/3.8 handshake, VNC-auth DES (D-024, reference-vector-pinned), ServerInit, full client-encoder set, update parser (Raw/CopyRect/ZRLE + DesktopResize/cursor pseudo), keysym, ZRLE codec (D-025); 49 tests incl. python3-zlib independence check |
 | 22 | VNC TCP transport | PLANNED | Phase 4 |
 | 23 | VNC WebSocket transport (WS) | PLANNED | Phase 4 (D-006) |
 | 24 | VNC Secure WebSocket (WSS) | PLANNED | Phase 4 |

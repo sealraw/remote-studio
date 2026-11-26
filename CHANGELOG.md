@@ -99,3 +99,9 @@
 - Architectural decisions recorded (DECISIONS.md D-001…D-012): edition 2021, Tokio, rusqlite+bundled, russh, IronRDP evaluation-gated, native Compose UI + Rust core over JNI, AES-256-GCM vault, minSdk 26, local sshd test fixture.
 - Full docs tree created (docs/00…09) describing real decisions only.
 - Control files created: PROJECT-STATUS, IMPLEMENTATION-PLAN, FEATURE-MATRIX, DECISIONS, CHANGELOG, AGENT-LOG.
+
+## 2026-11-27 — Phase 4 P4-01: rfb-protocol crate
+- New crate `rfb-protocol` (workspace member): RFB 3.3/3.7/3.8 version negotiation, security handshake (None, VNC-auth DES with bit-reversed key — proven vs sniffed reference vector, D-024), ClientInit/ServerInit, all client message encoders, server update parser (Raw/CopyRect/ZRLE rects + DesktopResize/cursor pseudo-encodings, split-read tolerant), keysym mapping, ZRLE codec (solid/packed-palette/plain-RLE, per-tile zlib streams per RFC 6143, D-025).
+- Real RFB protocol-peer fixture for tests (deterministic pattern framebuffer, VNC auth with known password, input echo, resize/cut-text) — not a mock of our client.
+- 49 new tests: 40 unit, 8 session integration over tokio duplex (handshake/auth-wrong-password/None-path/Raw pixel-exact/ZRLE pixel-exact/input echo/cut-text+resize/second-frame delta), 1 python3-zlib independence cross-check of the ZRLE stream.
+- Workspace gates: fmt clean, clippy `-D warnings` exit 0, cargo test 213 passed / 0 failed.

@@ -44,7 +44,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | P3-05 bridge + settings | transfer.concurrency/overwrite.confirm in builtin_defs; 8 JNI exports verified in APK (28 Core_/0 CoreCore), Kotlin Entry/sftpEntries/sftpTransfer; gradle assembleDebug green (2599926) |
 
 ## In-progress modules
-None (P2-05 next).
+P4-02 vnc-engine (session over AsyncRead+AsyncWrite; next in Phase 4).
 
 
 ## Blocked modules
@@ -55,10 +55,10 @@ None (P2-05 next).
 | Real VNC server tests | No VNC server available locally | A minimal **real** RFB test server will be implemented as a test fixture (serving a genuine framebuffer) when Phase 4 starts — it is a protocol peer, not a mock of our client code. |
 
 ## Failed tests
-None (164/164 passing after P3-05: previous 163 + file-manager editor-flow test).
+None (213/213 passing after P4-01: 164 + 49 rfb-protocol).
 
 ## Known defects
 None known. (P1-05 found+fixed the vault salt-persistence bug, D-015.)
 
 ## Next milestone
-M7 — P2-02 ssh-auth: SSH agent integration, keyboard-interactive, key management (gen/import/export/passphrase), pubkey-auth end-to-end test vs sshd.
+M8 — P4-02 vnc-engine: VncSession over generic AsyncRead+AsyncWrite (auth/init/FBUR loop/framebuffer composite/input/events), tests vs the RFB fixture over duplex AND real TCP loopback.

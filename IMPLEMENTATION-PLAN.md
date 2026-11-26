@@ -101,6 +101,23 @@ Statuses: NOT STARTED / IN PROGRESS / DONE / BLOCKED. Every task lists dependenc
   - Acceptance: exec returns the real exit code of `expr` commands vs the fixture; history rows visible via `HistoryRepo::recent` after manager flows; forward test completes an HTTP request through the SSH tunnel; workspace gates green; assembleDebug; commit `feat(p2-06)`.
 
 ## Phases 3–10
+## Phase 4 — VNC/RFB (vnc-spec.md; websocket-spec.md for transport)
+
+- P4-01 rfb-protocol crate: pure RFB protocol types + codec, no I/O.
+  - Output: protocol-version parse/write ("RFB 003.008\n" style, 3.3/3.7/3.8), security-type enums (None=1, VncAuth=2), VNC-auth challenge/response (DES-ECB, password bytes bit-reversed per byte — convention PROVEN against a sniffed reference vector: password "browsers" + challenge 0c fd 6b 8c … → 44 ee fc 48 …; probe /tmp/rsdbg/probe4), ClientInit/ServerInit (width/height/pixel-format/name), SetPixelFormat/SetEncodings/FramebufferUpdateRequest/KeyEvent/PointerEvent/ClientCutText encoders, framebuffer-update parser (rects: Raw + CopyRect + ZRLE; pseudo-encoding DesktopResize -223, cursor), pixel-format struct (bpp/depth/shift/big-endian + color map), reader that pulls exactly N bytes from a byte stream (split-frame tolerant).
+  - ZRLE: zlib (flate2 rust_backend) — 64×64 tiles, run-length + palette subencoding; verify via round-trip against our own encoder + independent python zlib decode.
+  - Fixture: real RFB protocol-peer server (RfbFixture) in rfb-protocol tests: serves deterministic framebuffer pattern (e.g. gradient + moving block), real protocol state machine (version→security→init→update loop), VNC-auth with known password, input-echo (records KeyEvent/PointerEvent), ServerCutText, DesktopResize on request; NOT a mock of our client.
+  - Acceptance: fixture + client integration tests — handshake 3.8 VncAuth round-trip, pixel-format negotiation, Raw update byte-exact vs fixture pattern, ZRLE update decodes to same pixels, input echo received, split-frame reads (feed fixture bytes in 1..3-byte chunks) — cargo test green, gates clean; commit feat(p4-01).
+- P4-02 vnc-engine crate: session over generic AsyncRead+AsyncWrite (transport-agnostic, AR-2).
+  - Output: VncSession::handshake(stream, auth, preferred-format) → ServerInit; request_update(incremental), poll_update → rects composited into Framebuffer (Vec<u8> RGBA) + dirty list; send_key/pointer/cut_text; server-cut-text events; DesktopResize handling rebuilds framebuffer; typed errors (ProtocolViolation on malformed, Timeout, AuthFailed, InvalidInput) with verbatim messages.
+  - Acceptance: over tokio duplex + real TCP loopback vs fixture: full session (auth→init→update→input→cut-text→resize); incremental request only dirty rects; workspace gates green; commit feat(p4-02).
+- P4-03 transports: tcp-transport (TcpStream, port 5900 default) + websocket-transport (tokio-tungstenite WS+WSS, binary frames, fragmentation reassembled to a byte stream exposed as AsyncRead+AsyncWrite so RFB code is transport-agnostic; message boundary ≠ RFB boundary tested with artificially split frames; ping/pong; TLS rustls with TOFU/pinned decision from known_hosts trust store reuse).
+  - Acceptance: WS fixture pipes to RFB fixture; full session over WS identical result to TCP; WSS self-signed with explicit trust + pinned fingerprint match/mismatch tests; commit feat(p4-03).
+- P4-04 desktop rendering + input modes: framebuffer → dirty-rect consumer; touch modes direct (absolute pointer) / trackpad (relative+scroll, settings); pinch-zoom local viewport only; keysym table (ASCII full, Latin-1 sample, arrows/F1-12/modifiers).
+  - Acceptance: keysym unit tests; modes produce correct PointerEvent streams (recorded via fixture echo); commit feat(p4-04).
+- P4-05 bridge + Kotlin viewer: JNI vncConnect/vncFrame/vncPointer/vncKey/vncCut/vncClose on dedicated runtime; Kotlin Core externs + Bitmap rendering of RGBA framebuffer + Transfer/Frame events via eventPump.
+  - Acceptance: assembleDebug green, APK nm count updated, gates green; commit feat(p4-05).
+
 ## Phase 3 — SFTP (sftp-spec.md)
 
 - P3-01 sftp-engine (DONE, commit cf9bf5c): SFTP protocol client over the SSH engine. New crate `sftp-engine` (protocol only, AR-2). Opens a dedicated `channel_open_session` + `request_subsystem("sftp")` on the parked `russh::client::Handle` (NOT a terminal channel), wraps `russh_sftp::client::SftpSession::new(channel.into_stream())`.

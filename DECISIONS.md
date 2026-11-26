@@ -155,3 +155,16 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - **Rejected:** fake resume (restart and claim resumed); implicit restart on size mismatch; faking owner/group names or checksum results.
 - **Consequences:** editor save (P3-04) uses plain rename (POSIX on OpenSSH v3, documented non-atomic fallback); concurrency default 3 wired from settings in P3-05.
 - Date: 2026-11-27.
+
+## D-024 — VNC DES key = per-byte bit-reversal (not byte-order reversal)
+- **Context:** The classic VNC challenge/response is DES over the 16-byte challenge with a key derived from the password. Two conventions circulate in old code: reverse the password bytes' order, or reverse the BITS within each byte. Only one matches real clients/servers on the wire.
+- **Evidence:** offline probe (/tmp/rsdbg/probe4) implementing both variants and checking against a sniffed exchange (catonmat.net capture "browsers" + challenge 0cfd6b8c5c04b3e50140b9de339e0ddb): bit-reversal reproduces the captured response 44eefc4883bb95f1c082c3e298c36a4a exactly; byte-order reversal does not. Pinned as a unit test in rfb-protocol (vnc_auth::tests::reference_vector_matches).
+- **Selected:** truncate password to 8 bytes, bit-reverse each byte, DES-ECB per 8-byte challenge half. des 0.9 (RustCrypto BlockCipherEncrypt; no openssl dependency).
+- **Date:** 2026-11-27.
+
+## D-025 — ZRLE: one zlib stream per 64×64 tile, encode via per-tile ZlibEncoder flush
+- **Context:** RFC 6143 §7.7.4 requires each ZRLE tile to carry its own zlib stream; decoders reset inflate state at tile boundaries. A single concatenated stream compresses better and still round-trips against a symmetric single-stream decoder — but silently violates the wire format and would fail against every real server/client.
+- **Facts established:** round-tripping against our own decoder does NOT prove conformance (symmetric bugs cancel — the single-stream bug passed our round-trip and was caught only by the independent python3-zlib grammar check, which also verifies tile-boundary stream endings).
+- **Selected:** encode_rect wraps each tile in its own ZlibEncoder and emits finish()ed streams back-to-back; decode_rect inflates per tile via ZlibDecoder::total_in() to advance the compressed offset and asserts each tile's inflated bytes are fully consumed (grammar check per tile). flate2 rust_backend (no C toolchain dependency for Android cross builds).
+- **Rejected:** single-stream "optimization" (wire-incompatible); per-tile `SyncFence`/stream reuse tricks that break the spec.
+- **Date:** 2026-11-27.
