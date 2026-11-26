@@ -136,3 +136,17 @@ Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS
 **Honest caveats:** runtime-on-device verification blocked (no device/emulator in this environment) — JNI symbol presence and APK packaging are verified, but loadLibrary/Activity flow on a live Android system is NOT claimed. eventPump is pull-based (max 64/call, debug-format payloads) per D-014; typed JSON event payloads and callback push are P2. settingsSet writes global scope; per-scope UI plumbing lands with P2 settings screens.
 
 **Problems:** none open. **Remaining:** P1-06 close-out (verification report + docs sync).
+
+## A-08 — 2026-11-26 — P1-06: Phase-1 close-out
+
+**Scope:** verification-report.md (new, docs/09-release), docs sync, control-file final state, milestone commit.
+
+**Done:**
+- `docs/09-release/verification-report.md`: full Phase-1 evidence table (commands + observed results), explicit NOT-VERIFIED list (no device: loadLibrary/Activity/on-device runtime), defects-found-and-fixed list (HostSpec malformed-quad, vault salt persistence).
+- `docs/01-architecture/android-integration.md`: bridge table now matches the 8 implemented symbols; callback/async + profile/connect surface marked PLANNED P2 (D-014 reference).
+- `docs/09-release/known-limitations.md` + `build-guide.md`: P1-05 realities (pull eventPump, global-scope settings writes, correct library name `libremote_studio_core.so`, verified pipeline steps).
+- Control files final: IMPLEMENTATION-PLAN P1-05+P1-06 DONE; FEATURE-MATRIX rows 49/50 DONE with evidence; PROJECT-STATUS 104/104 tests, Phase-1 done-pending-close-out flipped to complete; DECISIONS D-014/D-015.
+
+**Gates at close-out:** `cargo fmt --all --check` clean; clippy `-D warnings` clean; `cargo test --workspace` → **104 passed / 0 failed** (re-run for this report).
+
+**Phase 1 exit:** complete. Next: Phase 2 — SSH (P2-01 ssh-engine core against local sshd per D-011).

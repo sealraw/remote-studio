@@ -4,23 +4,25 @@
 - `apps/android`: Kotlin, Compose, minSdk 26 / compileSdk 36 (D-010), AGP + Gradle 8.14.3 (wrapper cached).
 - `crates/remote-studio-core`: `cdylib "remotestudio_core"` per ABI via cargo-ndk; JNI `bridge` module.
 
-## Bridge surface (initial, P1-05)
+## Bridge surface (P1-05 implemented; rest planned)
 
 JNI conventions:
-- Package: `dev.remotestudio.core`.
-- Long-lived: core initialized once (`nativeInit`), returns a handle; `nativeClose` on process teardown.
-- Async: Rust fns take a callback object (global ref); results posted on a Rust-side JNI executor thread; exceptions converted to `CoreResult` sealed classes on the Kotlin side.
+- Package: `dev.remotestudio.core`; Kotlin binding object `Core` (`System.loadLibrary("remote_studio_core")`), failures thrown as `Core.CoreException` carrying the `AppError` message.
+- Long-lived: core initialized once (`nativeInit(dataDir)`), returns a handle; `nativeClose` on process teardown.
+
+**Implemented in P1-05** (8 `#[no_mangle]` exports verified via `nm -D` on both release .so):
 
 | JNI symbol | Direction | Purpose |
 |---|---|---|
 | `nativeInit(dataDir): Long` | K→R | start runtime, open DB |
+| `nativeClose()` | K→R | release runtime |
 | `coreVersion(): String` | K→R | build info |
-| `settingsGet(id): String` / `settingsSet(id, json)` | K→R | typed settings via JSON envelope (validated in Rust) |
-| `settingsObserve(cb)` | R→K | settings change events |
-| `vaultStatus(): Int` / `vaultUnlock(passphrase)` | K→R | vault lifecycle |
-| `profileCreate/update/delete/list` | K→R | connection profiles CRUD |
-| `connect(profileId): Long` / `disconnect(sessionId)` | K→R | connection lifecycle |
-| `eventPump(cb)` | R→K | serialized event stream (single callback, tagged union) |
+| `settingsGet(id): String?` / `settingsSet(id, json)` | K→R | settings via JSON envelope (validated in Rust; global scope writes) |
+| `vaultStatus(): Int` / `vaultUnlock(passphrase)` | K→R | vault lifecycle (salt re-derived from stored header, D-015) |
+| `eventPump(): String?` | K→R pull | drain ≤64 pending events per call as JSON array (D-014) |
+
+**Planned (P2+, callback/async per original design):**
+`settingsObserve(cb)` (settings change events), `profileCreate/update/delete/list`, `connect(profileId): Long` / `disconnect(sessionId)`, callback-based `eventPump(cb)` push. P1's `eventPump` is deliberately pull-based: no engine traffic yet and no JVM-attached pump thread before the runtime exists.
 
 Rules: no business logic in Kotlin; no Rust type leaks across the bridge (JSON or primitive types only); every bridge fn must be pure orchestration of core services.
 
@@ -41,7 +43,6 @@ scripts/build-android.sh   (added P1-05)
   ./gradlew assembleDebug / assembleRelease
 ```
 
-## Verification status (honest)
-- Host-side: cargo-ndk cross builds are verifiable in this environment.
-- APK assembly verifiable (gradle + SDK present).
-- On-device runtime (touch, IME, notifications, Keystore) — **not verifiable here**; tracked as blocked in PROJECT-STATUS; never marked VERIFIED without a device report.
+## Verification status (honest, post-P1-05)
+- DONE: cargo-ndk cross builds (arm64-v8a + x86_64 release ELF, correct machine types); 8 JNI exports present via `nm -D`; `./gradlew assembleDebug` BUILD SUCCESSFUL; APK packages both `libremote_studio_core.so` (verified via `unzip -l`); 104 host tests green workspace-wide.
+- NOT VERIFIED (no device/emulator): `System.loadLibrary` on a live Android system, Activity lifecycle flow, on-device runtime (touch, IME, notifications, Keystore). Tracked as blocked in PROJECT-STATUS; never marked VERIFIED without a device report.

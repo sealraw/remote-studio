@@ -14,11 +14,16 @@ cargo test --workspace
 
 ## Android build (P1-05+)
 ```bash
-cargo ndk -t arm64-v8a -t x86_64 build --release -p remote-studio-core
-# .so files copied into apps/android/app/src/main/jniLibs/{arm64-v8a,x86_64}/libremotestudio_core.so
-cd apps/android && ./gradlew assembleDebug   # APK: app/build/outputs/apk/debug/
+scripts/build-android.sh            # cargo ndk → jniLibs → gradlew assembleDebug
+# or manually:
+ANDROID_NDK_HOME=~/android-sdk/ndk/27.2.12479018 \
+  cargo ndk -t arm64-v8a -t x86_64 -o apps/android/app/src/main/jniLibs \
+  build --release -p remote-studio-core
+cd apps/android && ./gradlew assembleDebug   # APK: app/build/outputs/apk/debug/app-debug.apk
 ```
-Wrapper uses cached Gradle 8.14.3; AGP/androidx fetched from maven (network verified available).
+Library artifact: `libremote_studio_core.so` (crate `remote-studio-core`, cdylib name `remote_studio_core`; loaded via `System.loadLibrary("remote_studio_core")`).
+Verified P1-05: release .so for both ABIs (ELF machine types correct), 8 JNI exports via `nm -D`, assembleDebug BUILD SUCCESSFUL, APK contains `lib/{arm64-v8a,x86_64}/libremote_studio_core.so`.
+Wrapper uses cached Gradle 8.14.3; AGP 8.13.0 + Kotlin 2.0.21 + Compose BOM 2024.12.01 resolved from google/mavenCentral.
 
 ## Reproducibility
 - Workspace pins shared deps in `[workspace.dependencies]`.

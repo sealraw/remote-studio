@@ -7,7 +7,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | Phase | Status |
 |---|---|
 | 0 — Discovery & Architecture | DONE (control files + full docs tree, evidence in AGENT-LOG A-01…A-03) |
-| 1 — Foundation | DONE pending P1-06 close-out (P1-01…P1-05 DONE; P1-06 docs/report sync) |
+| 1 — Foundation | DONE (P1-01…P1-06 complete; verification-report in docs/09-release) |
 | 2 — SSH | PLANNED |
 | 3 — SFTP | PLANNED |
 | 4 — VNC | PLANNED |
@@ -18,7 +18,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | 9 — Optimization | PLANNED |
 | 10 — Release | PLANNED |
 
-**Current milestone: M4 done — Phase 1 complete pending P1-06 close-out.** P1-05 delivered: remote-studio-core cdylib + 8 JNI exports (verified via `nm -D` on arm64-v8a/x86_64 .so), apps/android Kotlin Compose shell, debug APK assembled (15.0 MB, both ABIs), on-device runtime deferred (no device).
+**Phase 1 complete (P1-01…P1-06).** Highlights: remote-studio-core cdylib + 8 JNI exports (`nm -D` verified, arm64-v8a/x86_64), apps/android Kotlin Compose shell, debug APK 15.0 MB with both native ABIs, vault salt-persistence fix (D-015). 104/104 tests green; fmt + clippy clean. On-device runtime remains the only unverified axis (no device). Next: Phase 2 — SSH (P2-01).
 
 ## Completed modules
 | Module | Evidence |
@@ -48,4 +48,4 @@ None (104/104 passing after P1-05: 3 app-errors, 7 app-events, 16 app-db, 19 set
 None known. (P1-05 found+fixed the vault salt-persistence bug, D-015.)
 
 ## Next milestone
-M5 — P1-06 Phase-1 close-out: verification-report, docs sync (android-integration.md bridge surface vs planned), final Phase-1 commit. Then Phase 2 — SSH (P2-01 ssh-engine core against local sshd per D-011).
+M6 — P2-01 ssh-engine core: russh 0.65 connect/auth/host-key pipeline against a real local sshd (D-011), registered into EngineRegistry; bridge grows profile/connect surface.

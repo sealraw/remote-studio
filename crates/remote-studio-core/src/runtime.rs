@@ -2,8 +2,8 @@
 //! orchestrator over this; everything here is host-testable without Android.
 
 use app_db::Db;
-use app_events::{EventBus, Receiver};
 use app_errors::{AppError, AppResult};
+use app_events::{EventBus, Receiver};
 use connection_manager::profile_store::ProfileStore;
 use connection_manager::{ConnectionManager, EngineRegistry, Lifecycle, ReconnectPolicy};
 use credential_vault::{Vault, VaultStatus};
@@ -25,11 +25,16 @@ pub struct Runtime {
 impl Runtime {
     /// Opens (or creates) the app database under `data_dir` and wires services.
     pub fn init(data_dir: &str) -> AppResult<Self> {
-        std::fs::create_dir_all(data_dir)
-            .map_err(|e| AppError::new(app_errors::ErrorCode::Internal, format!("data dir: {e}")))?;
+        std::fs::create_dir_all(data_dir).map_err(|e| {
+            AppError::new(app_errors::ErrorCode::Internal, format!("data dir: {e}"))
+        })?;
         let db = Db::open(std::path::Path::new(data_dir).join("remote-studio.db"))?;
         let bus = EventBus::new();
-        let settings = SettingsEngine::new(db.clone(), bus.clone(), crate::settings_defs::builtin_defs())?;
+        let settings = SettingsEngine::new(
+            db.clone(),
+            bus.clone(),
+            crate::settings_defs::builtin_defs(),
+        )?;
         let vault = Vault::new(db.clone(), bus.clone());
         // P1 ships the loopback test transport only; real engines land with P2
         // transports and register here at startup.
@@ -40,10 +45,18 @@ impl Runtime {
             bus.clone(),
             registry,
             engines,
-            Lifecycle { auto_reconnect: true },
+            Lifecycle {
+                auto_reconnect: true,
+            },
             ReconnectPolicy::default(),
         )?;
-        Ok(Self { db, bus, settings, vault, manager })
+        Ok(Self {
+            db,
+            bus,
+            settings,
+            vault,
+            manager,
+        })
     }
 
     /// Database handle (for repos that need direct access).
@@ -105,10 +118,10 @@ impl Runtime {
 
     /// Creates the vault with a passphrase. Fails if one already exists.
     pub fn vault_create(&self, passphrase: &str) -> AppResult<()> {
-        let provider = credential_vault::provider::PassphraseKeyProvider::new(secrecy_passphrase(passphrase))?;
+        let provider =
+            credential_vault::provider::PassphraseKeyProvider::new(secrecy_passphrase(passphrase))?;
         self.vault.create(&provider)
     }
-
 
     /// Subscribes to all event categories (single stream for the UI eventPump).
     pub fn subscribe_all(&self) -> Receiver {
@@ -151,7 +164,10 @@ mod runtime_tests {
         assert_eq!(rt.vault_status_code(), 0, "uninitialized vault");
         assert_eq!(core_version(), "0.1.0");
         // Settings defs are registered and readable with defaults.
-        let eff = rt.settings().get_effective(None, None, "terminal.font.size").unwrap();
+        let eff = rt
+            .settings()
+            .get_effective(None, None, "terminal.font.size")
+            .unwrap();
         assert_eq!(eff.value, serde_json::json!({"t":"int","v":14}));
     }
 
@@ -179,7 +195,9 @@ mod runtime_tests {
         ));
         let got = rx.try_recv().unwrap().unwrap();
         match got {
-            app_events::events::Event::Vault(app_events::events::VaultEvent::LockStateChanged { locked }) => {
+            app_events::events::Event::Vault(
+                app_events::events::VaultEvent::LockStateChanged { locked },
+            ) => {
                 assert!(locked);
             }
             other => panic!("unexpected event: {other:?}"),

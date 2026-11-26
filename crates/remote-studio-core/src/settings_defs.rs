@@ -2,8 +2,8 @@
 //!
 //! Only real, engine-validated definitions; ranges match UI needs.
 
-use settings_engine::def::{ApplicationPoint, Range, Scope, SettingDef, ValueType};
 use serde_json::json;
+use settings_engine::def::{ApplicationPoint, Range, Scope, SettingDef, ValueType};
 
 /// The builtin definitions shipped with the app shell.
 pub fn builtin_defs() -> Vec<SettingDef> {
@@ -12,7 +12,10 @@ pub fn builtin_defs() -> Vec<SettingDef> {
             id: "terminal.font.size".into(),
             value_type: ValueType::Int,
             default: json!({"t":"int","v":14}),
-            range: Some(Range { min: 8.0, max: 48.0 }),
+            range: Some(Range {
+                min: 8.0,
+                max: 48.0,
+            }),
             enum_variants: None,
             allowed_scopes: vec![Scope::Global, Scope::Server],
             description: "Terminal font size".into(),
@@ -23,7 +26,10 @@ pub fn builtin_defs() -> Vec<SettingDef> {
             id: "terminal.scrollback.lines".into(),
             value_type: ValueType::Int,
             default: json!({"t":"int","v":5000}),
-            range: Some(Range { min: 100.0, max: 100_000.0 }),
+            range: Some(Range {
+                min: 100.0,
+                max: 100_000.0,
+            }),
             enum_variants: None,
             allowed_scopes: vec![Scope::Global],
             description: "Scrollback buffer lines".into(),
@@ -45,7 +51,10 @@ pub fn builtin_defs() -> Vec<SettingDef> {
             id: "connection.keepalive.interval".into(),
             value_type: ValueType::Int,
             default: json!({"t":"int","v":30}),
-            range: Some(Range { min: 0.0, max: 3600.0 }),
+            range: Some(Range {
+                min: 0.0,
+                max: 3600.0,
+            }),
             enum_variants: None,
             allowed_scopes: vec![Scope::Global, Scope::Server, Scope::Protocol],
             description: "Keepalive probe interval seconds (0 disables)".into(),

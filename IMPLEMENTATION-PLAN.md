@@ -51,7 +51,7 @@ Statuses: NOT STARTED / IN PROGRESS / DONE / BLOCKED. Every task lists dependenc
 
 ### P1-06 Phase-1 close-out
 - Update all control files + docs to actual state; CHANGELOG + AGENT-LOG entries; milestone commit.
-- Status: NOT STARTED
+- Status: DONE (verification-report.md written; android-integration.md bridge table synced to implemented symbols; known-limitations + build-guide updated; all control files reflect actual state — 104 tests green, 7 commits)
 
 ## Phase 2 — SSH (outline; tasks detailed at phase entry)
 - P2-01 ssh-engine core (russh integration, connect/auth/host-key pipeline) — acceptance: real connection + auth against local sshd (D-011).
