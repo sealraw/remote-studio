@@ -163,6 +163,18 @@ impl SshEngine {
                 )
             })?;
 
+        let handle = Self::dial_for_profile(&profile, self.db.clone(), self.vault.clone()).await?;
+        let session_id = connection_manager::registry::new_session_id();
+        Ok((session_id, handle))
+    }
+
+    /// Connects + authenticates a fresh SSH connection for `profile`
+    /// WITHOUT parking it (P3-01 SFTP opens its own channel set per AR-2).
+    pub async fn dial_for_profile(
+        profile: &ConnectionProfile,
+        db: app_db::Db,
+        vault: Arc<Vault>,
+    ) -> AppResult<Handle<SshHandler>> {
         if profile.protocol != connection_manager::profile::ProtocolType::Ssh {
             return Err(AppError::new(
                 ErrorCode::InvalidInput,
@@ -173,7 +185,7 @@ impl SshEngine {
         let verifier = verifier_for(
             profile.security.host_key_policy,
             profile.security.pinned_fingerprint.as_deref(),
-            self.db.clone(),
+            db.clone(),
         )?;
 
         let host = profile.host.as_str().to_string();
@@ -182,7 +194,7 @@ impl SshEngine {
 
         let handler = SshHandler {
             verifier,
-            profile_id: profile_id.to_string(),
+            profile_id: profile.id.clone(),
             host: host.clone(),
             port,
             pinned_fingerprint: std::sync::Mutex::new(None),
@@ -207,7 +219,7 @@ impl SshEngine {
         let auth = match &profile.auth {
             AuthConfig::None => handle.authenticate_none(username).await.map_err(auth_err)?,
             AuthConfig::KeyboardInteractive { password_secret_id } => {
-                let secret = self.vault.retrieve(password_secret_id)?;
+                let secret = vault.retrieve(password_secret_id)?;
                 let password = String::from_utf8_lossy(secret.expose_secret()).to_string();
                 authenticate_kbd_interactive(&mut handle, username, &password)
                     .await
@@ -264,7 +276,7 @@ impl SshEngine {
                 russh::client::AuthResult::Success
             }
             AuthConfig::Password { secret_id } => {
-                let secret = self.vault.retrieve(secret_id)?;
+                let secret = vault.retrieve(secret_id)?;
                 let password = String::from_utf8_lossy(secret.expose_secret()).to_string();
                 handle
                     .authenticate_password(username, &password)
@@ -276,7 +288,7 @@ impl SshEngine {
                 passphrase_secret_id,
             } => {
                 let key = crate::keys::load_from_vault(
-                    &self.vault,
+                    &vault,
                     private_key_secret_id,
                     passphrase_secret_id.as_deref(),
                 )
@@ -292,13 +304,10 @@ impl SshEngine {
         };
 
         match auth {
-            russh::client::AuthResult::Success => {
-                let session_id = connection_manager::registry::new_session_id();
-                Ok((session_id, handle))
-            }
+            russh::client::AuthResult::Success => Ok(handle),
             russh::client::AuthResult::Failure { .. } => Err(AppError::new(
                 ErrorCode::AuthFailed,
-                format!("authentication failed for '{profile_id}'"),
+                format!("authentication failed for '{}'", profile.id),
             )),
         }
     }
