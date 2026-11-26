@@ -1,0 +1,28 @@
+[package]
+name = "credential-vault"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AES-256-GCM envelope credential vault with pluggable key providers"
+
+[dependencies]
+app-errors.workspace = true
+app-events.workspace = true
+app-db.workspace = true
+rusqlite.workspace = true
+aes-gcm = "0.11.1"
+argon2 = "0.6.0"
+secrecy = "0.10.3"
+zeroize = "1.9.2"
+getrandom = "0.4.3"
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+
+[dev-dependencies]
+tempfile = "3.23.0"
+
+[features]
+## test-only: enables the SoftKeyProvider constructors (never ship enabled)
+test-soft-provider = []

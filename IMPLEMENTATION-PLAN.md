@@ -35,7 +35,7 @@ Statuses: NOT STARTED / IN PROGRESS / DONE / BLOCKED. Every task lists dependenc
 - Deps: P1-02.
 - Output: `crates/credential-vault` (AES-256-GCM envelope, Argon2id passphrase KDF, KeyProvider trait + Soft/Passphrase providers; AndroidKeystore provider stubbed to provider-trait boundary until device verification possible — clearly marked UNVERIFIED-ON-DEVICE, not fake).
 - Acceptance: round-trip, wrong-passphrase rejection, tamper detection (auth-tag failure), zeroize-on-drop tests pass; no plaintext secret ever hits disk (test asserts DB bytes contain no secret).
-- Status: NOT STARTED
+- Status: DONE (23 vault tests incl. tamper/swap/plaintext-scan/re-wrap; 68 workspace green)
 
 ### P1-04 connection-manager (+ session manager core)
 - Deps: P1-01, P1-02, P1-03.

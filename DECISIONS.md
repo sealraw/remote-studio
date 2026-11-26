@@ -89,3 +89,9 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - **Context:** Spec lists ~45 crates; directive forbids creating all crates without interfaces.
 - **Selected:** Create crates only when their milestone arrives, each with defined public interface + tests. Phase 1 creates: `app-errors`, `app-events`, `app-db`, `settings-engine`, `credential-vault`, `connection-manager` (includes session manager + engine trait), `remote-studio-core` (cdylib + bridge).
 - **Date:** 2026-11-26.
+
+## D-013 — KeyProvider trait is synchronous
+- **Context:** docs/05-security/credential-vault.md sketched `async fn master_key`; P1-03 implementation found no async producer among Phase-1 providers (Argon2 derive is CPU-bound sync; soft key is memory; AndroidKeystore arrives via JNI in P1-05 and can bridge either way).
+- **Selected:** `fn master_key(&self) -> AppResult<SecretBox<[u8]>>` — sync trait, sync Vault methods. If a future provider (e.g. biometric-prompted Keystore) needs async, wrap it in a provider adapter instead of forcing every caller async.
+- **Consequences:** Simpler P1 code and tests; Android path still open; spec doc updated to match implementation.
+- **Date:** 2026-11-26.

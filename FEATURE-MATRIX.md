@@ -39,9 +39,9 @@ Rule: VERIFIED requires runtime evidence recorded in AGENT-LOG; TESTED requires 
 | 32 | Serial console | DEFERRED | Requires USB host plumbing; Phase 6 decision |
 | 33 | Settings Center (3-scope precedence) | PARTIAL | Engine DONE (settings-engine 0.1, 19 tests: precedence/validation/events); UI Phase 8 |
 | 34 | Settings search / favorites / reset | PLANNED | Phase 8 |
-| 35 | Credential vault (AES-256-GCM envelope) | PLANNED | Phase 1 (D-009) |
-| 36 | Android Keystore integration | BLOCKED | Provider boundary Phase 1; on-device verification needs device |
-| 37 | Master password / biometric unlock | PLANNED | Biometric needs device verification; engine Phase 1 |
+| 35 | Credential vault (AES-256-GCM envelope) | DONE | credential-vault 0.1; 23 tests (tamper, swap-attack, plaintext scan, re-wrap) |
+| 36 | Android Keystore integration | BLOCKED | Provider boundary DONE (honest NotImplemented); on-device verification needs device |
+| 37 | Master password / biometric unlock | PARTIAL | Passphrase unlock DONE (Argon2id); biometric needs device verification |
 | 38 | Unified connection manager (lifecycle, reconnection, health) | PLANNED | Phase 1 (P1-04) |
 | 39 | Session manager (registry, limits, cleanup) | PLANNED | Phase 1 (P1-04) |
 | 40 | Event system (typed, bounded, observable) | DONE | app-events 0.1; 7 bus tests |

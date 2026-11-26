@@ -78,3 +78,29 @@ Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS
 - `cargo test --workspace` → 45 passed / 0 failed across 8 suites.
 
 **Problems:** none open. **Remaining:** P1-03 vault, P1-04 connection-manager, P1-05 android shell+bridge, P1-06 close-out.
+
+---
+
+## A-05 — 2026-11-26 — P1-03: credential-vault
+
+**Built (`crates/credential-vault`):**
+- `provider.rs`: `KeyProvider` trait (sync `master_key() -> SecretBox<[u8]>`, D-013 — spec sketched async; sync chosen for P1 host simplicity, AndroidKeystore boundary unaffected, revisit on device integration); `PassphraseKeyProvider` (Argon2id m=64MiB t=3 p=1 → 32B key, 16B random salt); `SoftKeyProvider` (cfg-gated `test`+`test-soft-provider` feature, `#[doc(hidden)]`, cannot ship enabled); `AndroidKeystoreProvider` returns honest `NotImplemented` until P1-05 JNI delivers key material (NOT a fake key).
+- `header.rs`: `VaultHeader` v1 {version, provider_id, kdf params, key_check_b64}; key check = GCM(constant, master_key) with random nonce prefix, constant-time compare; rejects 16-byte keys; serde round-trip tested.
+- `repo.rs`: `VaultRepo` (WithDb pattern) — header single-row store, metadata CRUD, blob CRUD, `list_secret_blobs` migration scan, `touch_used`, cascade delete via FK, UUID v4 secret ids, base64 codec, `raw_db_bytes` for plaintext scans.
+- `lib.rs`: `Vault` — create/open/status/store/retrieve/delete/lock/unlock/change_provider (full re-wrap migration); AES-256-GCM envelope with random 96-bit nonce per secret; **AAD = secret_id ∥ 0x00 ∥ kind** (blob↔metadata swap fails auth); zeroize on lock/drop; typed errors: `VaultLocked`, `VaultIntegrity` (tamper), `VaultKeyCheckFailed` (wrong passphrase, generic message); `VaultEvent::{LockStateChanged, SecretChanged, SecretRemoved}` emitted to EventBus.
+- Schema: `vault_headers` table added to baseline v1 (pre-release edit, no shipped DBs).
+
+**API notes (secrecy 0.10.3):** `SecretVec` does not exist — used `SecretBox<[u8]>` + `ExposeSecret`/`ExposeSecretMut`; `SecretBox<S>` exposes `expose_secret_mut()` (not `expose_mut`). rand 0.10 has no `OsRng`/`TryRngCore` — OS randomness via `getrandom 0.4` `fill()`. aes-gcm 0.11 nonces are `Array<u8, U12>` (typenum via `aead::array::typenum`), constructed with `try_from` not deprecated `from_slice`.
+
+**Test evidence (23 tests, all green):**
+- Round-trip store/retrieve + lock/unlock lifecycle (incl. same-provider reopen).
+- Wrong-passphrase open → `VaultKeyCheckFailed`; correct header key-check verify + negative case.
+- Tamper: ciphertext-mid flip, GCM-tag flip, nonce flip → `VaultIntegrity` each.
+- Swap attack: blob↔blob exchange between two secrets (different kinds) → both fail via AAD binding.
+- Raw-DB plaintext-absence scan on file-backed DB: plaintext marker absent from full DB bytes; in-memory blob scan likewise.
+- Provider migration re-wrap (soft→passphrase): 1 secret migrated, old provider rejected after, new provider decrypts.
+- Create-twice rejected (`AlreadyExists`); delete cascades blob; vault events (LockStateChanged, SecretRemoved) delivered; zeroize-on-drop probe (Zeroize must run inside SecretBox drop); constant-time-eq basics.
+
+**Gates:** fmt clean; clippy `-D warnings` clean; `cargo test --workspace` → **68 passed / 0 failed** (app-errors 3, app-events 7, app-db 16, settings-engine 19, credential-vault 23).
+
+**Problems:** none open. **Remaining:** P1-04, P1-05, P1-06.

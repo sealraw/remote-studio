@@ -57,6 +57,11 @@ CREATE TABLE vault_secrets (
   ciphertext BLOB NOT NULL
 );
 
+CREATE TABLE vault_headers (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  header_json TEXT NOT NULL
+);
+
 CREATE TABLE known_hosts (
   id INTEGER PRIMARY KEY,
   host TEXT NOT NULL,

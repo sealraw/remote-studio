@@ -1,5 +1,12 @@
 # CHANGELOG — Remote Studio
 
+## 2026-11-26 — P1-03: credential-vault
+- AES-256-GCM envelope vault (D-009): random 96-bit nonce per secret, AAD = secret_id+kind binding (swap attacks fail authentication), key check value in vault header proves unlock without exposing secrets.
+- Key providers: PassphraseKeyProvider (Argon2id m=64MiB t=3 p=1, 16B salt), SoftKeyProvider (test-only, feature-gated), AndroidKeystoreProvider boundary returning honest NotImplemented until the P1-05 JNI bridge (no fake keys).
+- Vault lifecycle: create/open/status/store/retrieve/delete/lock/unlock/change_provider (full re-wrap migration); typed errors VaultLocked/VaultIntegrity/VaultKeyCheckFailed; zeroize-on-lock/drop; VaultEvent emissions.
+- `vault_headers` table added to baseline v1 (pre-release schema edit).
+- Gates: fmt clean, clippy `-D warnings` clean, 68 tests green (23 credential-vault: round-trip, tamper×3, swap-attack, raw-DB plaintext-absence scan, re-wrap migration, zeroize probe).
+
 ## 2026-11-26 — P1-02: app-db storage + settings engine
 - `app-db`: SQLite layer (rusqlite 0.43 bundled) — WAL, FK ON, integrity check on open, single-connection mutex (D-003). Forward-only embedded migrations v1 (11 tables) + v2 (backup_jobs); transactional per-migration with rollback proof test.
 - Repositories: settings (global/protocol/server with FK cascade + NOT NULL category), profiles (CRUD, touch, cascade), known_hosts (TOFU record/confirm/remove, multi-key coexistence), session history (start/finish/recent/prune).

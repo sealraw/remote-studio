@@ -14,17 +14,19 @@ Crate: `credential-vault` (P1-03). Decisions: D-009.
 ## API surface (Phase 1)
 ```rust
 pub trait KeyProvider: Send + Sync {
-    async fn master_key(&self) -> Result<SecretVec, AppError>;
+    fn master_key(&self) -> Result<SecretBox<[u8]>, AppError>;  // sync (D-013)
     fn id(&self) -> &'static str;
 }
 impl Vault {
-    fn create(provider) / open(provider) / status()
-    fn store(kind, label, plaintext) -> SecretId
-    fn retrieve(secret_id) -> SecretVec      // fails if locked
-    fn delete(secret_id)
-    fn lock(); fn change_provider(...)        // re-wrap migration
+    fn new(db: Db, bus: EventBus)
+    fn create(provider) / open(provider) / status() -> VaultStatus
+    fn store(kind, label, plaintext) -> AppResult<SecretId>
+    fn retrieve(secret_id) -> AppResult<SecretBox<[u8]>>   // fails VaultLocked if locked
+    fn delete(secret_id) -> AppResult<bool>
+    fn lock(); fn change_provider(old, new) -> AppResult<usize>   // re-wrap migration
 }
 ```
+Header persisted as JSON in `vault_headers` (baseline v1); AAD = `secret_id || 0x00 || kind`.
 
 ## Failure semantics
 - Locked retrieve → typed `VaultLocked` error (UI prompts unlock; never auto-fallback).

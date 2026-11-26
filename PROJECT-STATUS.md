@@ -18,7 +18,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | 9 — Optimization | PLANNED |
 | 10 — Release | PLANNED |
 
-**Current milestone: M2 — Phase 1 foundation.** Next: P1-03 credential-vault → P1-04 connection-manager → P1-05 android shell + bridge → P1-06 close-out.
+**Current milestone: M2 — Phase 1 foundation.** Done: P1-01…P1-03. Next: P1-04 connection-manager → P1-05 android shell + bridge → P1-06 close-out.
 
 ## Completed modules
 | Module | Evidence |
@@ -27,6 +27,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | app-events 0.1 (P1-01) | commit f56de06; 7 tests (bus, lag, filter) |
 | app-db 0.1 (P1-02) | 16 tests: migrations+rollback, FK enforcement, cascade, repos |
 | settings-engine 0.1 (P1-02) | 19 tests: precedence, scope permission, validation, events, restart persistence |
+| credential-vault 0.1 (P1-03) | 23 tests: round-trip, tamper×3, swap-attack AAD, raw-DB plaintext scan, re-wrap, zeroize probe |
 
 ## In-progress modules
 None.
@@ -39,10 +40,10 @@ None.
 | Real VNC server tests | No VNC server available locally | A minimal **real** RFB test server will be implemented as a test fixture (serving a genuine framebuffer) when Phase 4 starts — it is a protocol peer, not a mock of our client code. |
 
 ## Failed tests
-None (45/45 passing after P1-02; failures during development were fixed and re-run — see AGENT-LOG A-04).
+None (68/68 passing after P1-03).
 
 ## Known defects
 None known.
 
 ## Next milestone
-M3 — P1-03 credential-vault (AES-256-GCM + Argon2id, KeyProvider trait), then P1-04 connection-manager.
+M3 — P1-04 connection-manager (profiles, lifecycle state machine, session registry), then P1-05 android shell + JNI bridge.
