@@ -17,7 +17,7 @@ use crate::runtime::{Runtime, SharedRuntime};
 /// Global runtime slot; `nativeInit` fills it exactly once.
 static RUNTIME: Mutex<Option<SharedRuntime>> = Mutex::new(None);
 
-fn take_runtime() -> app_errors::AppResult<SharedRuntime> {
+pub(crate) fn take_runtime() -> app_errors::AppResult<SharedRuntime> {
     RUNTIME
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -27,11 +27,11 @@ fn take_runtime() -> app_errors::AppResult<SharedRuntime> {
         })
 }
 
-fn throw(env: &mut JNIEnv, msg: &str) {
+pub(crate) fn throw(env: &mut JNIEnv, msg: &str) {
     let _ = env.throw_new("dev/remotestudio/core/CoreException", msg);
 }
 
-fn jstring_from<'local>(env: &mut JNIEnv<'local>, s: &str) -> JString<'local> {
+pub(crate) fn jstring_from<'local>(env: &mut JNIEnv<'local>, s: &str) -> JString<'local> {
     match env.new_string(s) {
         Ok(s) => s,
         Err(_) => unsafe { JString::from_raw(std::ptr::null_mut() as jni::sys::jstring) },
@@ -96,7 +96,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_coreVersion<'local>(
     }
 }
 
-fn null_jstring<'local>() -> JString<'local> {
+pub(crate) fn null_jstring<'local>() -> JString<'local> {
     unsafe { JString::from_raw(std::ptr::null_mut() as jni::sys::jstring) }
 }
 
@@ -274,7 +274,7 @@ fn terminal_service() -> app_errors::AppResult<Arc<crate::terminal::TerminalServ
     Ok(guard.clone().expect("just set"))
 }
 
-fn error_code_tag(code: app_errors::ErrorCode) -> &'static str {
+pub fn error_code_tag(code: app_errors::ErrorCode) -> &'static str {
     use app_errors::ErrorCode::*;
     match code {
         Internal => "Internal",

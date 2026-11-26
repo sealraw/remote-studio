@@ -79,6 +79,11 @@ impl Runtime {
     }
 
     /// Credential vault.
+    /// Arc-cloned vault (for engines that need owned handles).
+    pub fn vault_arc(&self) -> Arc<Vault> {
+        self.vault.clone()
+    }
+
     pub fn vault(&self) -> &Vault {
         &self.vault
     }

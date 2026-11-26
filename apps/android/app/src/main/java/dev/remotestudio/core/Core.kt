@@ -37,6 +37,23 @@ object Core {
     external fun knownHostConfirm(host: String, port: Int)
     external fun knownHostForget(host: String, port: Int)
 
+    // P3-05: SFTP file browser + transfer surface.
+    external fun sftpOpen(profileId: String)
+    external fun sftpList(profileId: String, path: String, showHidden: Boolean): String?
+    external fun sftpMkdir(profileId: String, path: String)
+    external fun sftpDelete(profileId: String, path: String)
+    external fun sftpRename(profileId: String, from: String, to: String)
+    external fun sftpChmod(profileId: String, path: String, modeOctal: Int)
+    external fun sftpEnqueueTransfer(
+        profileId: String,
+        direction: String,
+        remotePath: String,
+        localPath: String,
+        overwrite: String,
+        resume: Boolean,
+    ): String?
+    external fun sftpCancelTransfer(profileId: String, transferId: String)
+
     /** Initializes the core runtime against the app-private data dir. */
     fun init(dataDir: String) {
         val handle = nativeInit(dataDir)
@@ -131,5 +148,52 @@ object Core {
                 confirmedAt = if (o.isNull("confirmed_at")) null else o.getLong("confirmed_at"),
             )
         }
+    }
+
+    /** Directory entry from sftpList(). */
+    data class Entry(
+        val name: String,
+        val path: String,
+        val kind: String,
+        val size: Long,
+        val perms: String,
+        val owner: String?,
+        val group: String?,
+        val mtime: Long?,
+        val symlinkTarget: String?,
+    )
+
+    /** Lists a remote directory (hidden files only when requested). */
+    fun sftpEntries(profileId: String, path: String, showHidden: Boolean = false): List<Entry> {
+        val raw = sftpList(profileId, path, showHidden) ?: return emptyList()
+        val arr = JSONArray(raw)
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            Entry(
+                name = o.getString("name"),
+                path = o.getString("path"),
+                kind = o.getString("kind"),
+                size = o.getLong("size"),
+                perms = o.getString("perms"),
+                owner = if (o.isNull("owner")) null else o.getString("owner"),
+                group = if (o.isNull("group")) null else o.getString("group"),
+                mtime = if (o.isNull("mtime")) null else o.getLong("mtime"),
+                symlinkTarget = if (o.isNull("symlinkTarget")) null else o.getString("symlinkTarget"),
+            )
+        }
+    }
+
+    /** Enqueues a transfer ("upload"/"download"); returns its id. */
+    fun sftpTransfer(
+        profileId: String,
+        direction: String,
+        remotePath: String,
+        localPath: String,
+        overwrite: String = "refuse",
+        resume: Boolean = false,
+    ): String {
+        val raw = sftpEnqueueTransfer(profileId, direction, remotePath, localPath, overwrite, resume)
+            ?: throw CoreException("sftpEnqueueTransfer failed")
+        return JSONObject(raw).getString("id")
     }
 }

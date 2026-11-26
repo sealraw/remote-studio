@@ -11,11 +11,14 @@ app-db.workspace = true
 app-errors.workspace = true
 app-events.workspace = true
 settings-engine.workspace = true
+sftp-engine = { workspace = true }
+file-manager = { workspace = true }
+transfer-engine = { workspace = true }
 credential-vault.workspace = true
 connection-manager.workspace = true
 ssh-engine = { path = "../ssh-engine" }
 ssh-terminal = { path = "../ssh-terminal" }
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "io-util"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "io-util", "fs"] }
 jni = "0.21.1"
 secrecy.workspace = true
 serde.workspace = true

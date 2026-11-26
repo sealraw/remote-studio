@@ -72,5 +72,27 @@ pub fn builtin_defs() -> Vec<SettingDef> {
             keywords: vec!["security".into()],
             applies: ApplicationPoint::Immediate,
         },
+        SettingDef {
+            id: "transfer.concurrency".into(),
+            value_type: ValueType::Int,
+            default: json!({"t":"int","v":3}),
+            range: Some(Range { min: 1.0, max: 8.0 }),
+            enum_variants: None,
+            allowed_scopes: vec![Scope::Global],
+            description: "Parallel SFTP transfer limit".into(),
+            keywords: vec!["transfer".into()],
+            applies: ApplicationPoint::Immediate,
+        },
+        SettingDef {
+            id: "transfer.overwrite.confirm".into(),
+            value_type: ValueType::Bool,
+            default: json!({"t":"bool","v":true}),
+            range: None,
+            enum_variants: None,
+            allowed_scopes: vec![Scope::Global],
+            description: "Confirm before overwriting files on transfer".into(),
+            keywords: vec!["overwrite".into()],
+            applies: ApplicationPoint::Immediate,
+        },
     ]
 }

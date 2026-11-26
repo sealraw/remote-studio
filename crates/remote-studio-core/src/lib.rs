@@ -6,5 +6,7 @@
 pub mod bridge;
 pub mod runtime;
 pub mod settings_defs;
+#[cfg(target_os = "android")]
+pub mod sftp_bridge;
 pub mod terminal;
 pub mod trust;

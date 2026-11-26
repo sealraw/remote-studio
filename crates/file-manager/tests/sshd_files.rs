@@ -336,7 +336,7 @@ async fn editor_flow_conflict_save_and_perms_restore() {
         .unwrap();
     assert_eq!(ed.meta().size, 12);
     assert_eq!(ed.meta().perms_octal, 0o604);
-    let local = std::fs::read(&ed.local_path()).unwrap();
+    let local = std::fs::read(ed.local_path()).unwrap();
     assert_eq!(local, b"original-v1\n");
 
     // Clean save (no remote change) → content updated, perms restored.
