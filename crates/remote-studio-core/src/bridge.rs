@@ -22,7 +22,9 @@ fn take_runtime() -> app_errors::AppResult<SharedRuntime> {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clone()
-        .ok_or_else(|| app_errors::AppError::new(app_errors::ErrorCode::Internal, "core not initialized"))
+        .ok_or_else(|| {
+            app_errors::AppError::new(app_errors::ErrorCode::Internal, "core not initialized")
+        })
 }
 
 fn throw(env: &mut JNIEnv, msg: &str) {
@@ -71,7 +73,10 @@ pub extern "system" fn Java_dev_remotestudio_core_CoreCore_nativeInit(
 /// Releases the runtime (process teardown; sessions are DB-recoverable).
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_dev_remotestudio_core_CoreCore_nativeClose(_env: &mut JNIEnv, _class: JClass) {
+pub extern "system" fn Java_dev_remotestudio_core_CoreCore_nativeClose(
+    _env: &mut JNIEnv,
+    _class: JClass,
+) {
     *RUNTIME.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
@@ -119,7 +124,8 @@ pub extern "system" fn Java_dev_remotestudio_core_CoreCore_settingsGet<'local>(
     };
     match rt.settings().get_effective(None, None, &id) {
         Ok(eff) => {
-            let payload = serde_json::json!({"id": eff.id, "value": eff.value, "from": eff.from.tag()});
+            let payload =
+                serde_json::json!({"id": eff.id, "value": eff.value, "from": eff.from.tag()});
             let s = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
             jstring_from(env, &s)
         }
@@ -140,7 +146,10 @@ pub extern "system" fn Java_dev_remotestudio_core_CoreCore_settingsSet(
     value_json: JString,
 ) {
     let (id, raw): (String, String) = match (env.get_string(&id), env.get_string(&value_json)) {
-        (Ok(a), Ok(b)) => (a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned()),
+        (Ok(a), Ok(b)) => (
+            a.to_string_lossy().into_owned(),
+            b.to_string_lossy().into_owned(),
+        ),
         _ => {
             throw(env, "settingsSet: bad arguments");
             return;
@@ -237,4 +246,3 @@ pub extern "system" fn Java_dev_remotestudio_core_CoreCore_eventPump<'local>(
     let s = serde_json::to_string(&events).unwrap_or_else(|_| "[]".into());
     jstring_from(env, &s)
 }
-
