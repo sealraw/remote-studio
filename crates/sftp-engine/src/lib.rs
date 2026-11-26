@@ -68,7 +68,8 @@ impl SftpEngine {
         let mut open = self.open_sessions.lock().await;
         open.remove(&profile.id);
 
-        let handle: Handle<SshHandler> = ssh_engine::SshEngine::dial_for_profile(profile, db, vault).await?;
+        let handle: Handle<SshHandler> =
+            ssh_engine::SshEngine::dial_for_profile(profile, db, vault).await?;
         let channel = handle.channel_open_session().await.map_err(|e| {
             AppError::new(
                 ErrorCode::ConnectFailed,
@@ -122,14 +123,13 @@ impl Default for SftpEngine {
 
 /// Maps an russh-sftp client error to a typed AppError, preserving the
 /// server's own message text.
-pub fn map_status(
-    context: String,
-) -> impl Fn(russh_sftp::client::error::Error) -> AppError + Send {
+pub fn map_status(context: String) -> impl Fn(russh_sftp::client::error::Error) -> AppError + Send {
     move |e: russh_sftp::client::error::Error| {
         let (code, server_msg) = match &e {
-            russh_sftp::client::error::Error::Status(status) => {
-                (status_code_to_error(status.status_code), status.error_message.clone())
-            }
+            russh_sftp::client::error::Error::Status(status) => (
+                status_code_to_error(status.status_code),
+                status.error_message.clone(),
+            ),
             russh_sftp::client::error::Error::Timeout => (ErrorCode::Timeout, e.to_string()),
             other => (ErrorCode::SftpFailed, other.to_string()),
         };

@@ -12,6 +12,7 @@ members = [
     "crates/terminal-renderer",
     "crates/ssh-terminal",
     "crates/sftp-engine",
+    "crates/file-manager",
 ]
 
 [workspace.package]
@@ -36,6 +37,7 @@ async-trait = "0.1.89"
 tracing = "0.1.44"
 vte = "0.13.1"
 sftp-engine = { path = "crates/sftp-engine" }
+file-manager = { path = "crates/file-manager" }
 
 [profile.release]
 lto = "thin"

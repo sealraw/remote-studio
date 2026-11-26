@@ -92,7 +92,10 @@ async fn sftp_handshake_and_roundtrip_over_real_sshd() {
     use russh_sftp::protocol::OpenFlags;
     let mut file = h
         .session()
-        .open_with_flags(&remote, OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE)
+        .open_with_flags(
+            &remote,
+            OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
+        )
         .await
         .expect("sftp open create");
     tokio::io::AsyncWriteExt::write_all(&mut file, payload)
