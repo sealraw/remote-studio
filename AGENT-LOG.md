@@ -285,3 +285,19 @@ Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS
 **Gotchas fixed along the way:** tokio probe needed `PublicKeyOrCertificate` (not `PublicKey`) for `check_server_key` in 0.65; non-root sshd cannot do password auth (unix_chkpwd needs /etc/shadow → fixture uses sudo, D-016, re-confirmed); `$TMPDIR` 0700 trap re-confirmed for any fixture tempdir.
 
 **Evidence:** /tmp/rsdbg/term_exec4.out (5/5 ssh-terminal), forward.out (1/1), keepalive.out (1/1), ws_p206c.out (152/152), clippy_p206d.out (exit 0), gradle_p206b.out (BUILD SUCCESSFUL, compileDebugKotlin+packageDebug ran), so_p206.so nm: 20 `Core_`, 0 `CoreCore`.
+
+## A-15 — 2026-11-27 — P3-01..P3-03: sftp-engine, file-manager, transfer-engine (Phase 3 core)
+
+**P3-01 sftp-engine (cf9bf5c):** `SftpEngine::open` dials a FRESH connection per open via new `SshEngine::dial_for_profile(profile, db, vault)` (extracted from `run_attempt`, public, no parking — AR-2 honored: no terminal channel is touched), requests subsystem `sftp`, wraps `russh_sftp::client::SftpSession`. `map_status` maps server status codes to typed ErrorCode with the server message verbatim; `validate_remote_path` rejects relative paths and `..` before any server round-trip. Real-sshd tests: TOFU pend → confirm → handshake + canonicalize + create/read/stat/remove round-trip byte-exact (incl. UTF-8 checkmark); permission-denied on /root/.bash_history → PermissionDenied.
+
+**P3-02 file-manager (833683f):** `FileManager` over `SftpSessionHandle`: list (hidden filter, dirs-first sort, symlink targets resolved via read_link, octal perms, mtime, owner/group when the server resolves them — OpenSSH readdir gives numeric uid/gid, names legitimately None), stat/symlink_stat, mkdir, rename/move, copy_file as a real streamed byte copy (sshd has no copy extension — honest bytes-through-client), delete, `count_tree` + `delete_recursive(path, confirmed_count)` (mismatch → ResourceLimit; correct count → depth-first wipe), chmod/chown via setstat. Every op path-safety gated. Tests 3/3 vs real sshd.
+
+**P3-03 transfer-engine (f41e94e):** `TransferQueue` — bounded concurrency via semaphore (settings-driven, default 3 at wiring time), Queued→Running{bytes_done}→{Done,Failed,Cancelled}, cooperative cancel tokens, Started/Progress/Finished events on the bus (new app-events `Transfer` category + `TransferEvent`). Resume is REAL: download seeks the remote to the local partial length and reads to end; upload opens APPEND after the remote size; both sides post-verify size (mismatch → honest SftpFailed); shrunken remote vs partial → conflict surfaced, never a silent restart. Overwrite policies Refuse / AskOnError (conflict carries size+mtime both sides) / Overwrite. `verify_checksum` → NotImplemented surfaced honestly. Tests 5/5 vs real sshd (600 KiB round-trip + monotonic progress, cancel mid-transfer, partial+resume byte-exact, cap observed, conflict/overwrite/NotImplemented).
+
+**Gates:** fmt clean; clippy `-D warnings` exit 0; `cargo test --workspace` **163 passed, 0 failed** (31 suites).
+
+**Gotchas fixed:** russh-sftp `write()` opens WRITE-only → NoSuchFile on new files (create = CREATE|TRUNCATE|WRITE); tokio `AsyncSeekExt::seek` instead of raw start_seek/poll_complete on the SFTP File; async recursion → `Pin<Box<dyn Future>>` (count_tree/delete_child_tree); clippy `precedence` lint on bool-as-u32 bit math → helper closure; `useless_format` in test.
+
+**Evidence:** /tmp/rsdbg/sftp3.out (2/2), fm5.out (3/3), te5.out (5/5), ws_p3c.out (163/0), clippy_p3c.out (exit 0).
+
+**Gotchas fixed along the way:** (carried from A-14) non-root sshd password auth via sudo fixture; `$TMPDIR` 0700 trap.

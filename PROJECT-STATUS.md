@@ -9,7 +9,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | 0 — Discovery & Architecture | DONE (control files + full docs tree, evidence in AGENT-LOG A-01…A-03) |
 | 1 — Foundation | DONE (P1-01…P1-06 complete; verification-report in docs/09-release) |
 | 2 — SSH | **DONE** (P2-01…P2-06) |
-| 3 — SFTP | PLANNED |
+| 3 — SFTP | **CORE DONE** (P3-01…P3-03; P3-04 editor flow + P3-05 UI/bridge pending) |
 | 4 — VNC | PLANNED |
 | 5 — RDP | PLANNED (evaluation-gated, D-005) |
 | 6 — Network tools | PLANNED |
@@ -37,6 +37,9 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | remote-studio-core TerminalService + bridge (P2-04) | 3 host tests vs real sshd (echo round-trip through the service `echo svc-$((6*7))` → "svc-42", resize 120x40, honest NotFound failures); 9 new JNI exports; packaged-APK .so: 17 correct `Core` exports, 0 `CoreCore` (AGENT-LOG A-12) |
 | Known-hosts trust flow (P2-05) | hostkey unit `tofu_pends_then_confirms_then_accepts`; sshd integration proves pend→confirm→reconnect vs the real server (row `confirmed_at: None` → `Connected` → `Some`); changed-key reject kept; terminal/PTY tests updated for pend flow; .so has 20 `Core_` exports incl. 3 knownHost* (AGENT-LOG A-13) |
 | P2-06 polish (exec/exit, keepalive, forward, history) | host tests vs real sshd: echo→Exited(0)+"rs-exec-42" rendered, `exit 7`→Exited(7); keepalive idle >3 s stays alive; HTTP GET round-trips through a `direct-tcpip` forward to an in-test server; manager history rows asserted (started/finished/absent-on-fail) (AGENT-LOG A-14) |
+| P3-01 sftp-engine | fresh dial (`dial_for_profile`) + sftp subsystem + SftpSession; TOFU pend→confirm→handshake; byte-exact round-trip; typed PermissionDenied via real /root/.bash_history (AGENT-LOG A-15, cf9bf5c) |
+| P3-02 file-manager | list (hidden/dirs-first/symlink target/perms/mtime), mkdir/rename/move, streamed copy byte-exact, count-gated recursive delete (mismatch→ResourceLimit), chmod round-trip, honest chown refusal, traversal refused (833683f) |
+| P3-03 transfer-engine | bounded queue (cap observed), progress events live, cancel mid-transfer, real partial resume byte-exact, shrunken remote → conflict surfaced, overwrite policies, checksum → NotImplemented (f41e94e) |
 
 ## In-progress modules
 None (P2-05 next).
@@ -50,7 +53,7 @@ None (P2-05 next).
 | Real VNC server tests | No VNC server available locally | A minimal **real** RFB test server will be implemented as a test fixture (serving a genuine framebuffer) when Phase 4 starts — it is a protocol peer, not a mock of our client code. |
 
 ## Failed tests
-None (152/152 passing after P2-06: 3 app-errors, 7 app-events, 16 app-db, 19 settings-engine, 23 credential-vault, 35 connection-manager, 7 remote-studio-core, 12 ssh-engine lib + 14 sshd integration, 15 terminal-renderer, 5 ssh-terminal).
+None (163/163 passing after P3-03: previous 152 + sftp-engine 1 lib + 2 sshd integration + file-manager 3 + transfer-engine 5).
 
 ## Known defects
 None known. (P1-05 found+fixed the vault salt-persistence bug, D-015.)

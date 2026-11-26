@@ -147,3 +147,11 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - **Rejected:** exec-via-PTY (`exec` after shell is ignored); writing history in `SshEngine::attempt` (engine lacks lifecycle endpoints — a parked handle's disconnect would never close the row); faking bytes counters.
 - **Consequences:** exec and terminal modes cannot be mixed on one channel (each `open_exec` opens a fresh channel — fine, engine parks per profile and terminal/exec are separate lifetimes); history rows close only via `manager.disconnect` today (reconnect/lost paths close their rows in Phase 2 reconnection work).
 - Date: 2026-11-27.
+
+## D-023 — SFTP v3 realities: create-then-write, streamed copy, count-gated recursion, honest resume
+- **Context:** P3-01..P3-03 over russh-sftp 2.4.0 against real sshd; the spec gates (byte-exact, resume, conflict) must be proven with the protocol's actual capabilities.
+- **Facts established from source + wire:** (i) `SftpSession::write()` opens WRITE-only — new files need CREATE|TRUNCATE|WRITE (real NoSuchFile otherwise); (ii) sshd offers no copy extension → copy = real streamed byte copy through the client; (iii) OpenSSH readdir attrs carry numeric uid/gid — user/group NAMES are legitimately None; (iv) no posix-rename exposed in 2.4.0 (`rename` = plain SSH_FXP_RENAME); (v) no server-side hashing → checksum verification cannot be honest over SFTP v3.
+- **Selected:** create_file via CREATE|TRUNCATE|WRITE; copy = client-side stream with post-close size verification; recursive delete counts the tree first and REQUIRES an exact caller-confirmed count (mismatch → ResourceLimit, tree untouched); resume = real partial-state resume (download: remote seek to local length; upload: APPEND after remote size) with post-transfer size reconciliation both sides — shrunken remote → conflict surfaced, never a silent restart; checksum → NotImplemented surfaced when requested.
+- **Rejected:** fake resume (restart and claim resumed); implicit restart on size mismatch; faking owner/group names or checksum results.
+- **Consequences:** editor save (P3-04) uses plain rename (POSIX on OpenSSH v3, documented non-atomic fallback); concurrency default 3 wired from settings in P3-05.
+- Date: 2026-11-27.
