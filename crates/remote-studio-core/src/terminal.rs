@@ -34,6 +34,8 @@ pub struct ScreenSnapshot {
     /// Events observed since the last snapshot (bounded below).
     pub rendered_since_last: u64,
     pub closed: bool,
+    /// Exit status of a non-interactive exec, once reported by the server.
+    pub exit_code: Option<u32>,
 }
 
 /// Manages terminal sessions over the shared runtime.
@@ -145,10 +147,12 @@ impl TerminalService {
             // Drain available events (bounded; remainder next call).
             let mut rendered = 0u64;
             let mut closed = false;
+            let mut exit_code = None;
             while let Ok(ev) = t.session.events.try_recv() {
                 match ev {
                     TerminalEvent::Rendered => rendered += 1,
                     TerminalEvent::Closed => closed = true,
+                    TerminalEvent::Exited { code } => exit_code = Some(code),
                 }
                 if rendered >= 1024 {
                     break;
@@ -165,6 +169,7 @@ impl TerminalService {
                 scrollback_len: s.scrollback().len(),
                 rendered_since_last: rendered,
                 closed,
+                exit_code,
             })
         })
     }

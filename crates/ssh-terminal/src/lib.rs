@@ -53,6 +53,20 @@ pub enum TerminalEvent {
     Rendered,
     /// The remote side closed the channel.
     Closed,
+    /// The remote command/shell exited with a status (sent before Close).
+    Exited { code: u32 },
+}
+
+/// Session-channel startup: interactive PTY+shell vs one-shot exec.
+/// A channel can run only one of these; requesting a shell first makes
+/// the server silently ignore a later `exec` (verified against
+/// OpenSSH 9.6 — the exec bytes land in the shell's stdin instead).
+#[derive(Debug, Clone)]
+pub enum Startup {
+    /// PTY + interactive shell (normal terminal).
+    Shell(PtySize),
+    /// `exec` request without a PTY (no terminal, exit status reported).
+    Exec(String),
 }
 
 /// A live PTY terminal session bound to one SSH session id.
@@ -73,6 +87,28 @@ impl TerminalSession {
         initial: PtySize,
         timeouts: &TimeoutConfig,
     ) -> AppResult<Self> {
+        Self::start(session_id, handle, Startup::Shell(initial), timeouts).await
+    }
+
+    /// Opens a NON-PTY session channel and runs `command` (`exec` request,
+    /// no shell, no terminal). Output still renders into the screen grid;
+    /// completion arrives as `TerminalEvent::Exited` then `Closed`.
+    /// `handle` is consumed (moved out of the engine session map).
+    pub async fn open_exec(
+        session_id: String,
+        handle: Handle<SshHandler>,
+        command: String,
+        timeouts: &TimeoutConfig,
+    ) -> AppResult<Self> {
+        Self::start(session_id, handle, Startup::Exec(command), timeouts).await
+    }
+
+    async fn start(
+        session_id: String,
+        handle: Handle<SshHandler>,
+        startup: Startup,
+        timeouts: &TimeoutConfig,
+    ) -> AppResult<Self> {
         let mut channel = handle.channel_open_session().await.map_err(|e| {
             AppError::new(
                 ErrorCode::ConnectFailed,
@@ -81,32 +117,51 @@ impl TerminalSession {
         })?;
 
         let read_ms = timeouts.read_ms.max(500) as u64;
-        channel
-            .request_pty(
-                true,
-                "xterm-256color",
-                initial.cols,
-                initial.rows,
-                initial.pixel_width,
-                initial.pixel_height,
-                &[],
-            )
-            .await
-            .map_err(|e| {
-                AppError::new(ErrorCode::ConnectFailed, format!("pty request failed: {e}"))
-            })?;
-        channel.request_shell(true).await.map_err(|e| {
-            AppError::new(
-                ErrorCode::ConnectFailed,
-                format!("shell request failed: {e}"),
-            )
-        })?;
+        match &startup {
+            Startup::Shell(sz) => {
+                channel
+                    .request_pty(
+                        true,
+                        "xterm-256color",
+                        sz.cols,
+                        sz.rows,
+                        sz.pixel_width,
+                        sz.pixel_height,
+                        &[],
+                    )
+                    .await
+                    .map_err(|e| {
+                        AppError::new(ErrorCode::ConnectFailed, format!("pty request failed: {e}"))
+                    })?;
+                channel.request_shell(true).await.map_err(|e| {
+                    AppError::new(
+                        ErrorCode::ConnectFailed,
+                        format!("shell request failed: {e}"),
+                    )
+                })?;
+            }
+            Startup::Exec(command) => {
+                channel
+                    .exec(true, command.clone().into_bytes())
+                    .await
+                    .map_err(|e| {
+                        AppError::new(
+                            ErrorCode::ConnectFailed,
+                            format!("exec request failed: {e}"),
+                        )
+                    })?;
+            }
+        }
 
         let (cmd_tx, mut cmd_rx) = mpsc::channel::<TerminalCommand>(64);
         let (event_tx, events) = mpsc::channel::<TerminalEvent>(64);
+        let size = match &startup {
+            Startup::Shell(sz) => *sz,
+            Startup::Exec(_) => PtySize::default(),
+        };
         let screen = Arc::new(Mutex::new(Screen::new(
-            initial.cols as usize,
-            initial.rows as usize,
+            size.cols as usize,
+            size.rows as usize,
         )));
         let screen_for_task = screen.clone();
 
@@ -160,7 +215,18 @@ impl TerminalSession {
                                 }
                                 let _ = event_tx.send(TerminalEvent::Rendered).await;
                             }
-                            Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
+                            Some(ChannelMsg::ExitStatus { exit_status }) => {
+                                let _ = event_tx
+                                    .send(TerminalEvent::Exited { code: exit_status })
+                                    .await;
+                            }
+                            // Eof can precede ExitStatus on the wire
+                            // (OpenSSH order: WINDOW_ADJUST, data, EOF,
+                            // EXIT_STATUS, CLOSE) — closing the pump on Eof
+                            // would lose the exit status. Keep draining
+                            // until Close/None; EOF just means no more data.
+                            Some(ChannelMsg::Eof) => {}
+                            Some(ChannelMsg::Close) | None => {
                                 let _ = event_tx.send(TerminalEvent::Closed).await;
                                 break;
                             }
@@ -404,6 +470,163 @@ mod tests {
             .await
             .unwrap();
         session.send(TerminalCommand::Close).await.unwrap();
+        session.join().await;
+    }
+
+    /// Shared exec-test scaffolding: fixture + vault + confirmed-TOFU
+    /// password profile + parked engine handle. Returns the fixture and the
+    /// parked handle keyed under `profile_id`.
+    async fn parked_handle_for(
+        profile_id: &str,
+        vault_tag: &str,
+    ) -> (ssh_engine::SshdFixture, Handle<SshHandler>) {
+        let sshd = ssh_engine::SshdFixture::spawn().expect("sshd fixture");
+        let dir = tempfile::tempdir().unwrap();
+        let db = app_db::Db::open(dir.path().join("ws.db")).unwrap();
+        let vault = std::sync::Arc::new(credential_vault::Vault::new(
+            db.clone(),
+            app_events::EventBus::new(),
+        ));
+        let provider = credential_vault::provider::PassphraseKeyProvider::new(
+            secrecy::SecretString::from(format!("{vault_tag}-passphrase")),
+        )
+        .unwrap();
+        vault.create(&provider).unwrap();
+        std::mem::forget(dir);
+
+        use connection_manager::profile::{
+            AuthConfig, ConnectionProfile, HostSpec, ProtocolType, SecurityConfig, TimeoutConfig,
+            TransportConfig,
+        };
+        let secret_id = vault
+            .store("password", vault_tag, sshd.password.as_bytes())
+            .unwrap();
+        let profile = ConnectionProfile::new(
+            profile_id.to_string(),
+            "exec target".into(),
+            HostSpec::parse("127.0.0.1").unwrap(),
+            sshd.port,
+            ProtocolType::Ssh,
+            sshd.user.to_string(),
+            AuthConfig::Password {
+                secret_id: secret_id.clone(),
+            },
+            TransportConfig::Tcp,
+            SecurityConfig::default(),
+            TimeoutConfig::default(),
+        )
+        .unwrap();
+        connection_manager::profile_store::ProfileStore::new(db.clone())
+            .save(&profile)
+            .unwrap();
+
+        let engine = ssh_engine::SshEngine::new(db.clone(), vault);
+        use connection_manager::engine::{AttemptOutcome, ProtocolEngine};
+        // Explicit-confirm TOFU (P2-05): pend, confirm, reconnect.
+        assert_eq!(
+            engine.attempt(profile_id).await,
+            AttemptOutcome::Failed(app_errors::ErrorCode::HostKeyRejected)
+        );
+        {
+            use app_db::repo::WithDb;
+            let repo = app_db::repo::known_hosts::KnownHostsRepo::new(db.clone());
+            let now_ms = 1_700_000_000_000i64;
+            for row in repo.list().unwrap() {
+                repo.confirm(&row.host, row.port, &row.key_type, now_ms)
+                    .unwrap();
+            }
+        }
+        assert_eq!(engine.attempt(profile_id).await, AttemptOutcome::Connected);
+        let sessions = engine.session_ids().await;
+        let handle = engine
+            .take_session(&sessions[0])
+            .await
+            .expect("parked session handle");
+        (sshd, handle)
+    }
+
+    /// Exec over a real session channel: stdout renders into the screen and
+    /// the real exit status arrives as `TerminalEvent::Exited`.
+    #[tokio::test]
+    async fn exec_session_reports_exit_status_and_output() {
+        let (_sshd, handle) = parked_handle_for("p-exec", "exec").await;
+        let mut session = TerminalSession::open_exec(
+            "p-exec".into(),
+            handle,
+            "echo rs-exec-$((6*7))".into(),
+            &TimeoutConfig::default(),
+        )
+        .await
+        .unwrap();
+
+        // Real exit code of the remote command: `echo` exits 0 (the 42 is
+        // its stdout, checked below); `exit 7` in the sibling test covers
+        // non-zero propagation.
+        let mut exit_code: Option<u32> = None;
+        for _ in 0..50 {
+            match session.events.try_recv() {
+                Ok(TerminalEvent::Exited { code }) => {
+                    exit_code = Some(code);
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+            }
+        }
+        assert_eq!(exit_code, Some(0), "remote exit status must arrive");
+
+        // stdout actually rendered into the screen grid.
+        let mut matched = false;
+        for _ in 0..50 {
+            if session.text().await.join("\n").contains("rs-exec-42") {
+                matched = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(matched, "exec stdout must render into the screen");
+
+        // The channel closes after the command finishes (Eof/Close → Closed).
+        let mut closed = false;
+        for _ in 0..50 {
+            match session.events.try_recv() {
+                Ok(TerminalEvent::Closed) => {
+                    closed = true;
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+            }
+        }
+        assert!(closed, "exec channel must close after the command ends");
+        session.join().await;
+    }
+
+    /// Non-zero exit codes propagate verbatim (no clamping, no faking).
+    #[tokio::test]
+    async fn exec_session_propagates_nonzero_exit_code() {
+        let (_sshd, handle) = parked_handle_for("p-exec-nz", "exec-nz").await;
+        let mut session = TerminalSession::open_exec(
+            "p-exec-nz".into(),
+            handle,
+            "exit 7".into(),
+            &TimeoutConfig::default(),
+        )
+        .await
+        .unwrap();
+
+        let mut exit_code: Option<u32> = None;
+        for _ in 0..50 {
+            match session.events.try_recv() {
+                Ok(TerminalEvent::Exited { code }) => {
+                    exit_code = Some(code);
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+            }
+        }
+        assert_eq!(exit_code, Some(7));
         session.join().await;
     }
 

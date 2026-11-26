@@ -7,6 +7,7 @@
 //! key-check + auth success.
 
 pub mod engine;
+pub mod forward;
 pub mod hostkey;
 pub mod keys;
 pub mod keys_err;

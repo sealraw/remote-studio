@@ -140,3 +140,10 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - **Reasoning:** Honest and simple: nothing is trusted before an explicit user action; the pend error carries the recorded fingerprint so the UI can show it from the store; reconnect is a real handshake with the now-confirmed key. (ii) needs JNI→async bridging, cancellation semantics, and a second handshake path for marginal UX gain at this stage.
 - **Consequences:** First connect to a new host always fails once (cost: one retry, no hidden trust); granularity is host:port across key types recorded for it; mid-handshake prompt remains a possible future upgrade (recorded, not silently dropped).
 - Date: 2026-11-27.
+## D-022 — exec startup shape and Eof ordering; session history in the manager
+- **Context:** P2-06 needed a one-shot exec path (ssh-spec §35 exit-status gate) and the first history wiring for `session_history`.
+- **Facts established by probe + wire trace:** (i) a session channel carries ONE startup — after `request_shell`, OpenSSH silently ignores `exec` (bytes land in the shell's stdin); (ii) OpenSSH sends EOF **before** EXIT_STATUS, so a pump that closes on Eof loses the exit code.
+- **Selected:** `Startup` enum (`Shell` | `Exec`) with mutually exclusive requests; pump drains past Eof until Close; `TerminalEvent::Exited { code }` + `ScreenSnapshot.exit_code`. Session history is written by `ConnectionManager` (it already owns `Db`): row starts on successful connect, finishes on disconnect with `end_reason="user"`; failed attempts write nothing; byte counters stay 0 until per-channel accounting exists.
+- **Rejected:** exec-via-PTY (`exec` after shell is ignored); writing history in `SshEngine::attempt` (engine lacks lifecycle endpoints — a parked handle's disconnect would never close the row); faking bytes counters.
+- **Consequences:** exec and terminal modes cannot be mixed on one channel (each `open_exec` opens a fresh channel — fine, engine parks per profile and terminal/exec are separate lifetimes); history rows close only via `manager.disconnect` today (reconnect/lost paths close their rows in Phase 2 reconnection work).
+- Date: 2026-11-27.

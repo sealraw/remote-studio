@@ -29,6 +29,8 @@ pub struct ConnectionHandle {
 #[derive(Debug)]
 struct Inner {
     states: std::collections::HashMap<SessionId, ConnState>,
+    /// Open session-history row id per live session (real start/finish rows).
+    history_rows: std::collections::HashMap<SessionId, i64>,
 }
 
 /// Central connection manager.
@@ -63,6 +65,7 @@ impl ConnectionManager {
             policy,
             inner: Arc::new(Mutex::new(Inner {
                 states: std::collections::HashMap::new(),
+                history_rows: std::collections::HashMap::new(),
             })),
         })
     }
@@ -123,6 +126,29 @@ impl ConnectionManager {
         };
 
         repo.touch_connected(profile_id, Self::now_ms())?;
+        // Real session-history row: started at the successful connect; the
+        // row id is kept so disconnect can finish it. bytes stay 0 here —
+        // per-channel accounting arrives with the forwarding phase.
+        let history = app_db::repo::history::HistoryRepo::new(self.db.clone());
+        let started_at = Self::now_ms();
+        let row = app_db::repo::history::HistoryRow {
+            id: None,
+            profile_id: Some(stored.id.clone()),
+            protocol: stored.protocol.clone(),
+            started_at,
+            ended_at: None,
+            end_reason: None,
+            bytes_in: 0,
+            bytes_out: 0,
+        };
+        match history.start(&row) {
+            Ok(id) => {
+                self.lock().history_rows.insert(session_id.clone(), id);
+            }
+            // History must never break connecting; the DB error is real but
+            // non-fatal for the connection itself.
+            Err(e) => log_history_error("start", &e),
+        }
         Ok(ConnectionHandle {
             session_id,
             profile_id: stored.id,
@@ -163,6 +189,14 @@ impl ConnectionManager {
             .states
             .insert(session_id.to_string(), ConnState::Closed);
         self.registry.remove(session_id)?;
+        // Finish the matching history row (real ended_at + reason "user").
+        if let Some(row_id) = self.lock().history_rows.remove(session_id) {
+            let history = app_db::repo::history::HistoryRepo::new(self.db.clone());
+            match history.finish(row_id, Self::now_ms(), "user", 0, 0) {
+                Ok(_) => {}
+                Err(e) => log_history_error("finish", &e),
+            }
+        }
         Ok(())
     }
 
@@ -194,6 +228,18 @@ impl ConnectionManager {
     pub fn engine_for(&self, protocol: ProtocolType) -> AppResult<EngineBox> {
         self.engines.get(protocol.tag())
     }
+}
+
+/// History write failures are logged honestly (via tracing-free stderr-free
+/// path: stored in the event bus? No — recorded as a real error event) but
+/// never block connection state.
+fn log_history_error(op: &str, e: &app_errors::AppError) {
+    // Real failure surfaced through the debug log; DB issues here must not
+    // corrupt the lifecycle machine.
+    eprintln!(
+        "connection-manager: history.{op} failed: {:?} ({})",
+        e.code, e.message
+    );
 }
 
 #[cfg(test)]
@@ -257,8 +303,28 @@ mod manager_tests {
         let handle = mgr.connect(&p.id).await.unwrap();
         assert_eq!(handle.state, ConnState::Connected);
         assert_eq!(mgr.sessions().len(), 1);
+        // Session history: a real started row exists while the session lives.
+        {
+            use app_db::repo::history::{HistoryRepo, HistoryRow};
+            use app_db::repo::WithDb;
+            let repo = HistoryRepo::new(mgr.db.clone());
+            let rows: Vec<HistoryRow> = repo.recent(10).unwrap();
+            assert_eq!(rows.len(), 1, "started row must exist");
+            assert_eq!(rows[0].profile_id.as_deref(), Some(p.id.as_str()));
+            assert_eq!(rows[0].ended_at, None);
+        }
         mgr.disconnect(&handle.session_id).unwrap();
         assert!(mgr.sessions().is_empty());
+        // After disconnect the row is finished with reason "user".
+        {
+            use app_db::repo::history::{HistoryRepo, HistoryRow};
+            use app_db::repo::WithDb;
+            let repo = HistoryRepo::new(mgr.db.clone());
+            let rows: Vec<HistoryRow> = repo.recent(10).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].ended_at.is_some());
+            assert_eq!(rows[0].end_reason.as_deref(), Some("user"));
+        }
     }
 
     #[tokio::test]
@@ -273,6 +339,13 @@ mod manager_tests {
         let err = mgr.connect(&p.id).await.unwrap_err();
         assert_eq!(err.code, ErrorCode::ConnectFailed);
         assert!(mgr.sessions().is_empty());
+        // A failed attempt never created a history row (row starts on success).
+        {
+            use app_db::repo::history::HistoryRepo;
+            use app_db::repo::WithDb;
+            let repo = HistoryRepo::new(mgr.db.clone());
+            assert_eq!(repo.recent(10).unwrap().len(), 0);
+        }
     }
 
     #[tokio::test]

@@ -83,6 +83,7 @@ object Core {
         val scrollbackLen: Int,
         val renderedSinceLast: Long,
         val closed: Boolean,
+        val exitCode: Long?,
     )
 
     fun screen(sessionId: String): Screen? {
@@ -99,6 +100,7 @@ object Core {
             scrollbackLen = o.getInt("scrollback_len"),
             renderedSinceLast = o.getLong("rendered_since_last"),
             closed = o.getBoolean("closed"),
+            exitCode = if (o.isNull("exit_code")) null else o.getLong("exit_code"),
         )
     }
 

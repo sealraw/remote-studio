@@ -1,6 +1,14 @@
 # CHANGELOG — Remote Studio
 
 
+## 2026-11-27 — P2-06: shell exec + exit status, keepalive e2e, forwarding smoke, session history wiring
+- **Shell exec + exit status** (ssh-spec §35): new `TerminalSession::open_exec` — session channel with an `exec` request, NO PTY/shell (verified: once a shell is requested OpenSSH silently ignores a later exec; the bytes land in the shell's stdin). The pump now drains past `ChannelMsg::Eof` (OpenSSH sends EOF **before** EXIT_STATUS — closing on Eof loses the exit code) and emits `TerminalEvent::Exited { code }`; `ChannelMsg::Close` still closes. Output keeps rendering into the screen grid. Host tests vs real sshd: `echo rs-exec-$((6*7))` → `Exited(0)` + "rs-exec-42" on screen; `exit 7` → `Exited(7)`.
+- `ScreenSnapshot` gained `exit_code: Option<u32>`; bridge JSON + Kotlin `Screen.exitCode` (nullable) surface it to the UI.
+- **Local forward smoke** (spec §35): new `ssh_engine::forward::open_forward(handle, local_port, target_host, target_port)` — binds 127.0.0.1, opens one `direct-tcpip` channel per accepted connection, pumps bytes both ways (Eof→shutdown, Close→teardown). Test completes a real HTTP GET through the tunnel to an in-test HTTP server. Remote `-R`/SOCKS5 stay Phase 6 per spec.
+- **Session history wired**: `HistoryRepo` (idle since P0) now fed by `ConnectionManager` — a real row starts on every successful connect (profile/protocol/started_at), finishes with `end_reason="user"` on disconnect; failed attempts write nothing. Bytes stay 0: per-channel accounting belongs to the forwarding phase. Manager tests assert row presence while connected, `ended_at`+reason after disconnect, zero rows after failed attempts.
+- **Keepalive e2e** (spec §35): parked handle with `keepalive_interval_s: 1` stays alive fully idle >3 s and still opens a channel afterwards (real sshd, real timing).
+- 152/152 tests green; fmt + clippy `-D warnings` clean; gradle assembleDebug green (compileDebugKotlin+packageDebug ran); APK .so: 20 `Core_` exports, 0 `CoreCore` (P2-06 adds no JNI surface — exec snapshot travels through `terminalScreen`).
+
 ## 2026-11-27 — P2-05: known-hosts trust flow (explicit confirm, fingerprint surfacing)
 - Security gap closed: TOFU no longer auto-accepts first-sight host keys. The verifier records them **unconfirmed** and the connect fails with `trust-pending: new host key fingerprint <SHA256:…>`; only an explicit user accept (confirm) trusts the key — matching ssh-spec §3 and threat model T3.
 - New `KnownHostsService` (remote-studio-core): list / confirm(host, port) / forget(host, port) / lookup; `KnownHostsRepo::list()` added in app-db.

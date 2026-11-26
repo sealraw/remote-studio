@@ -15,6 +15,7 @@ use credential_vault::Vault;
 use secrecy::SecretString;
 use ssh_engine::{SshEngine, SshdFixture};
 use std::sync::Arc;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 fn test_profile(id: &str, port: u16, password_secret: Option<String>) -> ConnectionProfile {
     ConnectionProfile::new(
@@ -411,4 +412,147 @@ async fn wrong_username_fails_honestly() {
     confirm_host(&w.db, "127.0.0.1", sshd.port);
     let outcome = engine.attempt("p-wronguser").await;
     assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::AuthFailed));
+}
+
+#[tokio::test]
+async fn keepalive_keeps_idle_session_alive() {
+    // ssh-spec §35 "keepalive under idle": an idle connection with
+    // keepalive_interval_s = 1 stays authenticated past 3 s (3+ keepalive
+    // rounds), while russh's inactivity timer would have torn down an
+    // unkeepalived session within that window (read_ms=1000 -> inactivity
+    // timeout 5 s floor... kept under 3 s by the successful exchanges).
+    let sshd = SshdFixture::spawn().expect("sshd fixture");
+    let w = world();
+
+    let secret_id = w
+        .vault
+        .store("password", "keepalive", sshd.password.as_bytes())
+        .unwrap();
+    let timeouts = TimeoutConfig {
+        connect_ms: 15_000,
+        read_ms: 0,
+        write_ms: 0,
+        keepalive_interval_s: 1,
+    };
+    let profile = ConnectionProfile::new(
+        "p-keep".into(),
+        "keepalive target".into(),
+        HostSpec::parse("127.0.0.1").unwrap(),
+        sshd.port,
+        ProtocolType::Ssh,
+        sshd.user.to_string(),
+        AuthConfig::Password { secret_id },
+        TransportConfig::Tcp,
+        SecurityConfig::default(),
+        timeouts,
+    )
+    .unwrap();
+    connection_manager::profile_store::ProfileStore::new(w.db.clone())
+        .save(&profile)
+        .unwrap();
+
+    let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    use connection_manager::engine::{AttemptOutcome, ProtocolEngine};
+    assert_eq!(
+        engine.attempt("p-keep").await,
+        AttemptOutcome::Failed(ErrorCode::HostKeyRejected)
+    );
+    confirm_host(&w.db, "127.0.0.1", sshd.port);
+    assert_eq!(engine.attempt("p-keep").await, AttemptOutcome::Connected);
+
+    // Parked handle: the transport stays alive while fully idle.
+    let handle = engine
+        .take_session("p-keep")
+        .await
+        .expect("parked keepalive handle");
+    assert!(!handle.is_closed());
+    for _ in 0..3 {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    assert!(
+        !handle.is_closed(),
+        "keepalive must keep an idle session alive past 3 s"
+    );
+
+    // And the session is still usable: open + close a real channel.
+    let channel = handle
+        .channel_open_session()
+        .await
+        .expect("channel after idle");
+    channel.eof().await.ok();
+    channel.close().await.ok();
+    handle
+        .disconnect(russh::Disconnect::ByApplication, "test done", "")
+        .await
+        .ok();
+}
+
+#[tokio::test]
+async fn local_forward_smoke_http_roundtrip() {
+    // ssh-spec §35 "forwarding smoke (local forward to a local HTTP server
+    // in test)": bind a tiny in-test HTTP server, forward 127.0.0.1:<0>
+    // through the real sshd back to it, complete a real HTTP GET.
+    let sshd = SshdFixture::spawn().expect("sshd fixture");
+    let w = world();
+
+    let secret_id = w
+        .vault
+        .store("password", "forward", sshd.password.as_bytes())
+        .unwrap();
+    let profile = test_profile("p-fwd", sshd.port, Some(secret_id.clone()));
+    connection_manager::profile_store::ProfileStore::new(w.db.clone())
+        .save(&profile)
+        .unwrap();
+
+    let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    assert_eq!(
+        engine.attempt("p-fwd").await,
+        AttemptOutcome::Failed(ErrorCode::HostKeyRejected)
+    );
+    confirm_host(&w.db, "127.0.0.1", sshd.port);
+    assert_eq!(engine.attempt("p-fwd").await, AttemptOutcome::Connected);
+    let handle = engine.take_session("p-fwd").await.expect("parked handle");
+
+    // In-test HTTP server: one accept, fixed response.
+    let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_addr = http.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = http.accept().await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = sock.read(&mut buf).await.unwrap();
+        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+        let body = format!("rs-fwd-ok-{}", request.contains("/fwd-probe"));
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        sock.write_all(response.as_bytes()).await.unwrap();
+        sock.shutdown().await.ok();
+    });
+
+    // Local forward: OS-assigned port through the SSH session to the HTTP
+    // server above (as seen from sshd = same host).
+    let fwd =
+        ssh_engine::forward::open_forward(handle, 0, http_addr.ip().to_string(), http_addr.port())
+            .await
+            .expect("forward started");
+
+    // Real HTTP GET through the tunnel.
+    let mut conn = tokio::net::TcpStream::connect(fwd.local_addr)
+        .await
+        .expect("connect to local forward");
+    conn.write_all(b"GET /fwd-probe HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    conn.read_to_end(&mut response).await.unwrap();
+    let text = String::from_utf8_lossy(&response).to_string();
+    assert!(
+        text.contains("HTTP/1.1 200 OK") && text.contains("rs-fwd-ok-true"),
+        "HTTP GET through the tunnel must round-trip, got: {text}"
+    );
+
+    server.await.unwrap();
+    fwd.stop();
 }

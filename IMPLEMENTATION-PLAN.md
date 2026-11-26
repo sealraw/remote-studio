@@ -91,6 +91,15 @@ Statuses: NOT STARTED / IN PROGRESS / DONE / BLOCKED. Every task lists dependenc
   - Non-goals: key-type pinning UI, OpenSSH known_hosts file import/export (separate milestone), mid-handshake interactive prompt (needs callback bridge redesign).
   - Acceptance: hostkey unit tests updated to new semantics (pending → confirm → accept; changed-key reject); sshd integration: first connect → PendingTrust error + unconfirmed row; confirm → second connect succeeds (pubkey + terminal e2e unchanged); gates clean; assembleDebug; commit `feat(p2-05)`.
 
+- P2-06 SSH polish: shell exec + exit status, keepalive e2e, session-history wiring, local-forward smoke. Closes the remaining ssh-spec §35 evidence items. **DONE**
+  - Deps: P2-03 (TerminalSession pump), P2-04 (TerminalService), P2-05 (explicit TOFU in every dial), spec ssh-spec §35 test matrix.
+  - Output: `ssh-terminal` — `TerminalCommand::Exec(String)` handled in the pump (`channel.exec(true, cmd)` before data flows); `TerminalEvent::Exited { code: u32 }` emitted on `ChannelMsg::ExitStatus` (and `Closed` on Eof/Close unchanged); `TerminalService::exec(profile_id, command) -> AppResult<ExitOutcome{session_id, code}>` opens a NON-PTY channel through a fresh parked handle (engine `take_session_for_profile` → `channel_open_session` → `exec`), collects stdout/stderr into a bounded buffer, exits when ExitStatus arrives; honest `ConnectFailed`/`Timeout` mapping unchanged.
+  - Output: session history — `HistoryRepo` (app-db, exists since P0, currently unused) wired into `ConnectionManager`: `connect` inserts a started row on success, `disconnect` finishes it (`end_reason = "user"`, registry epoch time); bytes counters stay 0 (per-channel accounting belongs to the forwarding phase, noted in the plan as a follow-up).
+  - Output: keepalive e2e — integration test asserts an idle session with `keepalive_interval_s: 1` + short `read_ms` stays alive over 3 s while a control connection with dead-peer timeout dies (real timing, no fake sleep assertions beyond the fixture's tolerance).
+  - Output: local-forward smoke — `SshEngine::open_forward(handle_key, listen_addr, target)` = `channel_open_direct_tcpip` per accepted connection, bytes pumped both ways via `channel.make_reader/make_writer`; test: local TCP listener → forward to fixture sshd port → HTTP GET round-trip against a tiny in-test server.
+  - Non-goals: remote `-R` and dynamic SOCKS5 (Phase 6 tunnel-manager per spec), per-channel byte accounting, signal forwarding.
+  - Acceptance: exec returns the real exit code of `expr` commands vs the fixture; history rows visible via `HistoryRepo::recent` after manager flows; forward test completes an HTTP request through the SSH tunnel; workspace gates green; assembleDebug; commit `feat(p2-06)`.
+
 ## Phases 3–10
 Detailed task breakdowns are authored at each phase entry (kept out of this file until their interfaces are established — directive §5/§23 forbids speculative filler).
 

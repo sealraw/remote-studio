@@ -259,3 +259,29 @@ Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS
 - Android: `scripts/build-android.sh debug` exit 0 (compileDebugKotlin + packageDebug ran, not up-to-date); packaged APK .so `nm -D`: **20** `Java_dev_remotestudio_core_Core_*` exports including `Core_knownHosts/Confirm/Forget`, 0 `CoreCore`.
 
 **Honest caveats:** the accept is confirm-then-reconnect (russh's `check_server_key` is a synchronous bool callback — a mid-handshake interactive prompt would need a callback redesign, recorded as a non-goal in the plan); fingerprint is shown but not out-of-band verified by the app (the user must compare); per-key-type confirm granularity not exposed (host:port granularity).
+
+## A-14 — 2026-11-27 — P2-06: shell exec + exit status, keepalive e2e, forwarding smoke, session history wiring
+
+**Scope:** Closed the last open evidence items of ssh-spec §35. Phase 2 (SSH) is now complete: password/key/kbd-interactive/wrong-password/mismatch/TOFU/PTY resize/shell exec + exit code/keepalive under idle/forwarding smoke — all proven against the real sshd fixture.
+
+**Root causes found while implementing exec (both verified with a standalone russh probe before fixing):**
+1. A session channel can carry only one startup: once `request_shell(true)` succeeds, OpenSSH **silently ignores** a later `exec` request (the command bytes land in the shell's stdin). The first `open_exec` attempt (pty+shell then queue an Exec command) therefore never ran the command.
+2. OpenSSH sends `ChannelMsg::Eof` **before** `ChannelMsg::ExitStatus`. The pump broke on Eof and lost the exit status.
+
+**Rust:**
+- `ssh-terminal`: `Startup` enum (`Shell(PtySize)` | `Exec(String)`); `open()` = Shell, `open_exec()` = Exec (no PTY, no shell). Pump: Eof no longer closes — drains until Close; `ChannelMsg::ExitStatus` → `TerminalEvent::Exited { code }`. Output still renders through the vte emulator.
+- `remote-studio-core`: `ScreenSnapshot.exit_code: Option<u32>` (drained in `snapshot()`), bridge JSON + Kotlin `Screen.exitCode` follow.
+- `ssh-engine/src/forward.rs` (new): `open_forward(handle, local_port, target_host, target_port)` — `TcpListener` on 127.0.0.1, one `direct-tcpip` channel per accept (originator = real client addr), bidirectional pump, `stop()` aborts. Remote -R / dynamic -D stay Phase 6 (spec §24).
+- `connection-manager`: `Inner.history_rows: HashMap<SessionId, i64>`; connect success → `HistoryRepo::start` (real profile/protocol/started_at), disconnect → `finish(ended_at, "user")`; failed attempts create no row; history DB errors log but never break the lifecycle.
+- tokio features for ssh-engine: net + io-util added (forward listener/pump).
+
+**Tests (4 new, all vs real sshd or real DB):**
+- `exec_session_reports_exit_status_and_output` — echo → Exited(0), stdout "rs-exec-42" rendered, then Closed.
+- `exec_session_propagates_nonzero_exit_code` — `exit 7` → Exited(7).
+- `keepalive_keeps_idle_session_alive` — `keepalive_interval_s: 1`, idle >3 s, handle open, new channel opens fine after.
+- `local_forward_smoke_http_roundtrip` — in-test HTTP server, forward through real sshd, HTTP GET returns 200 with the expected body.
+- Manager tests extended: history row exists while connected (ended_at None), finished with "user" after disconnect, absent after failed attempt.
+
+**Gotchas fixed along the way:** tokio probe needed `PublicKeyOrCertificate` (not `PublicKey`) for `check_server_key` in 0.65; non-root sshd cannot do password auth (unix_chkpwd needs /etc/shadow → fixture uses sudo, D-016, re-confirmed); `$TMPDIR` 0700 trap re-confirmed for any fixture tempdir.
+
+**Evidence:** /tmp/rsdbg/term_exec4.out (5/5 ssh-terminal), forward.out (1/1), keepalive.out (1/1), ws_p206c.out (152/152), clippy_p206d.out (exit 0), gradle_p206b.out (BUILD SUCCESSFUL, compileDebugKotlin+packageDebug ran), so_p206.so nm: 20 `Core_`, 0 `CoreCore`.

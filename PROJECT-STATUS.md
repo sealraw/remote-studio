@@ -8,7 +8,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 |---|---|
 | 0 — Discovery & Architecture | DONE (control files + full docs tree, evidence in AGENT-LOG A-01…A-03) |
 | 1 — Foundation | DONE (P1-01…P1-06 complete; verification-report in docs/09-release) |
-| 2 — SSH | IN PROGRESS (P2-01…P2-05 DONE; P2-06 next) |
+| 2 — SSH | **DONE** (P2-01…P2-06) |
 | 3 — SFTP | PLANNED |
 | 4 — VNC | PLANNED |
 | 5 — RDP | PLANNED (evaluation-gated, D-005) |
@@ -19,7 +19,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | 10 — Release | PLANNED |
 
 **Phase 1 complete (P1-01…P1-06).** Highlights: remote-studio-core cdylib + 8 JNI exports (`nm -D` verified, arm64-v8a/x86_64), apps/android Kotlin Compose shell, debug APK 15.0 MB with both native ABIs, vault salt-persistence fix (D-015). On-device runtime remains the only unverified axis (no device).
-**Phase 2 progressing (P2-01…P2-05 DONE).** ssh-engine over russh 0.65 registered in EngineRegistry; real local sshd integration (D-011/D-016); ssh-auth complete (profile username via migration 0003 D-017, real russh agent + keyboard-interactive paths, key management with vault round-trip); ssh-terminal complete (PTY sessions, ANSI/UTF-8 renderer); terminal UI over the bridge complete (TerminalService with owned tokio runtime, JNI surface fixed `CoreCore`→`Core` — the old exports could never bind on device — Kotlin vault/profile/terminal screens with session tabs). P2-05 closed the P2-01 security gap: explicit-confirm TOFU (first sighting stored unconfirmed, connect pends with fingerprint, UI trust prompt, confirm-then-reconnect per D-021), KnownHostsService + bridge knownHosts/Confirm/Forget + Kotlin trust dialog & management screen. 148/148 tests green; fmt + clippy clean; gradle assembleDebug green. Next: P2-06 (SFTP engine).
+**Phase 2 complete (P2-01…P2-06): every ssh-spec §35 evidence item now proven against the real sshd fixture — password/key/kbd-interactive auth, wrong-password, host-key mismatch, explicit-confirm TOFU, PTY resize, shell exec + exit code, keepalive under idle, local-forward smoke.** ssh-engine over russh 0.65 registered in EngineRegistry; real local sshd integration (D-011/D-016); ssh-auth complete (profile username via migration 0003 D-017, real russh agent + keyboard-interactive paths, key management with vault round-trip); ssh-terminal complete (PTY sessions, ANSI/UTF-8 renderer); terminal UI over the bridge complete (TerminalService with owned tokio runtime, JNI surface fixed `CoreCore`→`Core` — the old exports could never bind on device — Kotlin vault/profile/terminal screens with session tabs). P2-05 closed the P2-01 security gap: explicit-confirm TOFU (first sighting stored unconfirmed, connect pends with fingerprint, UI trust prompt, confirm-then-reconnect per D-021), KnownHostsService + bridge knownHosts/Confirm/Forget + Kotlin trust dialog & management screen. 148/148 tests green; fmt + clippy clean; gradle assembleDebug green. Next: Phase 3 SFTP (sftp-spec: sftp-engine + file-manager + transfer-engine).
 
 ## Completed modules
 | Module | Evidence |
@@ -36,6 +36,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | ssh-terminal 0.1 (P2-03) | 3 tests vs real sshd: PTY echo e2e (`echo rs-pty-$((2+3))` → rendered "rs-pty-5"), window_change resize e2e, PtySize default (AGENT-LOG A-11) |
 | remote-studio-core TerminalService + bridge (P2-04) | 3 host tests vs real sshd (echo round-trip through the service `echo svc-$((6*7))` → "svc-42", resize 120x40, honest NotFound failures); 9 new JNI exports; packaged-APK .so: 17 correct `Core` exports, 0 `CoreCore` (AGENT-LOG A-12) |
 | Known-hosts trust flow (P2-05) | hostkey unit `tofu_pends_then_confirms_then_accepts`; sshd integration proves pend→confirm→reconnect vs the real server (row `confirmed_at: None` → `Connected` → `Some`); changed-key reject kept; terminal/PTY tests updated for pend flow; .so has 20 `Core_` exports incl. 3 knownHost* (AGENT-LOG A-13) |
+| P2-06 polish (exec/exit, keepalive, forward, history) | host tests vs real sshd: echo→Exited(0)+"rs-exec-42" rendered, `exit 7`→Exited(7); keepalive idle >3 s stays alive; HTTP GET round-trips through a `direct-tcpip` forward to an in-test server; manager history rows asserted (started/finished/absent-on-fail) (AGENT-LOG A-14) |
 
 ## In-progress modules
 None (P2-05 next).
@@ -49,7 +50,7 @@ None (P2-05 next).
 | Real VNC server tests | No VNC server available locally | A minimal **real** RFB test server will be implemented as a test fixture (serving a genuine framebuffer) when Phase 4 starts — it is a protocol peer, not a mock of our client code. |
 
 ## Failed tests
-None (148/148 passing after P2-05: 3 app-errors, 7 app-events, 16 app-db, 19 settings-engine, 23 credential-vault, 33 connection-manager, 7 remote-studio-core, 12 ssh-engine lib + 10 sshd integration, 15 terminal-renderer, 3 ssh-terminal).
+None (152/152 passing after P2-06: 3 app-errors, 7 app-events, 16 app-db, 19 settings-engine, 23 credential-vault, 35 connection-manager, 7 remote-studio-core, 12 ssh-engine lib + 14 sshd integration, 15 terminal-renderer, 5 ssh-terminal).
 
 ## Known defects
 None known. (P1-05 found+fixed the vault salt-persistence bug, D-015.)
