@@ -9,7 +9,7 @@ app-errors = { workspace = true }
 app-events = { workspace = true }
 sftp-engine = { workspace = true }
 russh-sftp = "2.4.0"
-tokio = { workspace = true, features = ["sync", "macros", "rt", "io-util", "time"] }
+tokio = { workspace = true, features = ["sync", "macros", "rt", "io-util", "time", "fs"] }
 
 [dev-dependencies]
 app-db = { workspace = true }

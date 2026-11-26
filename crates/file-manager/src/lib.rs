@@ -5,6 +5,8 @@
 //! this crate never touches terminal logic or transfer queues; it speaks
 //! only through `sftp_engine::SftpSessionHandle`.
 
+pub mod editor;
+
 use app_errors::{AppError, AppResult, ErrorCode};
 use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags};
 use sftp_engine::{validate_remote_path, SftpSessionHandle};

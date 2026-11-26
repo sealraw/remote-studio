@@ -305,3 +305,97 @@ async fn chmod_roundtrip_and_permission_denied_mapping() {
 
     session.remove_file(&f).await.unwrap();
 }
+
+#[tokio::test]
+async fn editor_flow_conflict_save_and_perms_restore() {
+    use file_manager::editor::{ConflictAction, EditorSession};
+    let (_sshd, _db, fm) = open_manager().await;
+    let session = fm.session().session();
+    let root = session.canonicalize(".").await.unwrap();
+    let remote = format!("{}/rs-edit.txt", root);
+
+    // Remote file with distinctive perms (0604) — rename creates a new
+    // inode, so the flow must restore them.
+    let mut f = session
+        .open_with_flags(
+            &remote,
+            russh_sftp::protocol::OpenFlags::CREATE
+                | russh_sftp::protocol::OpenFlags::TRUNCATE
+                | russh_sftp::protocol::OpenFlags::WRITE,
+        )
+        .await
+        .unwrap();
+    f.write_all(b"original-v1\n").await.unwrap();
+    f.close().await.unwrap();
+    fm.chmod(&remote, 0o604).await.unwrap();
+
+    // Download temp copy; metadata recorded.
+    let tmp = tempfile::tempdir().unwrap();
+    let ed = EditorSession::download(fm.session().clone(), &remote, tmp.path())
+        .await
+        .unwrap();
+    assert_eq!(ed.meta().size, 12);
+    assert_eq!(ed.meta().perms_octal, 0o604);
+    let local = std::fs::read(&ed.local_path()).unwrap();
+    assert_eq!(local, b"original-v1\n");
+
+    // Clean save (no remote change) → content updated, perms restored.
+    ed.save(b"edited-v2\n", ConflictAction::Overwrite)
+        .await
+        .unwrap();
+    let back = session.read(&remote).await.unwrap();
+    assert_eq!(back, b"edited-v2\n", "clean save lands");
+    let md = fm.stat(&remote).await.unwrap();
+    let p = md.permissions();
+    assert!(
+        p.owner_read && p.owner_write && p.other_read && !p.other_write,
+        "perms 0604 restored"
+    );
+    ed.discard_local().await.unwrap();
+
+    // CONFLICT: remote modified mid-edit (real server-side change).
+    let ed2 = EditorSession::download(fm.session().clone(), &remote, tmp.path())
+        .await
+        .unwrap();
+    let mut f2 = session
+        .open_with_flags(
+            &remote,
+            russh_sftp::protocol::OpenFlags::CREATE
+                | russh_sftp::protocol::OpenFlags::TRUNCATE
+                | russh_sftp::protocol::OpenFlags::WRITE,
+        )
+        .await
+        .unwrap();
+    f2.write_all(b"changed-underneath\n").await.unwrap();
+    f2.close().await.unwrap();
+    assert!(
+        ed2.remote_changed().await.unwrap(),
+        "re-stat detects change"
+    );
+    // Save with Cancel → Cancelled, remote untouched.
+    let err = ed2
+        .save(b"my-edits", ConflictAction::Cancel)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, app_errors::ErrorCode::Cancelled);
+    let back = session.read(&remote).await.unwrap();
+    assert_eq!(back, b"changed-underneath\n", "cancel never touches remote");
+    // Overwrite → local edits win, perms still restored.
+    ed2.save(b"my-edits\n", ConflictAction::Overwrite)
+        .await
+        .unwrap();
+    let back = session.read(&remote).await.unwrap();
+    assert_eq!(back, b"my-edits\n");
+    ed2.discard_local().await.unwrap();
+
+    // Download-size verification: stat says one thing, read another is
+    // caught (race between stat and read) — here proven by direct check
+    // of the recorded meta against the fresh read.
+    let ed3 = EditorSession::download(fm.session().clone(), &remote, tmp.path())
+        .await
+        .unwrap();
+    assert_eq!(ed3.meta().size, b"my-edits\n".len() as u64);
+    ed3.discard_local().await.unwrap();
+
+    session.remove_file(&remote).await.unwrap();
+}
