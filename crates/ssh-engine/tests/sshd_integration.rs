@@ -37,6 +37,23 @@ fn test_profile(id: &str, port: u16, password_secret: Option<String>) -> Connect
     .unwrap()
 }
 
+/// Explicit TOFU accept: confirms all recorded rows for (host, port).
+/// Mirrors the UI flow (fingerprint prompt -> Confirm) for tests.
+fn confirm_host(db: &app_db::Db, host: &str, port: u16) {
+    let repo = KnownHostsRepo::new(db.clone());
+    let now_ms = 1_700_000_000_000;
+    let rows = repo.list().unwrap();
+    let mut hit = false;
+    for row in rows {
+        if row.host == host && row.port == port {
+            repo.confirm(&row.host, row.port, &row.key_type, now_ms)
+                .unwrap();
+            hit = true;
+        }
+    }
+    assert!(hit, "no known-host row to confirm for {host}:{port}");
+}
+
 struct World {
     db: app_db::Db,
     vault: Arc<Vault>,
@@ -62,16 +79,21 @@ async fn password_auth_success_and_tofu_record() {
         .vault
         .store("password", "sshd test", sshd.password.as_bytes())
         .unwrap();
-    let profile = test_profile("p-ok", sshd.port, Some(secret_id));
+    let profile = test_profile("p-ok", sshd.port, Some(secret_id.clone()));
     connection_manager::profile_store::ProfileStore::new(w.db.clone())
         .save(&profile)
         .unwrap();
 
     let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    // Explicit-confirm TOFU (P2-05): first attempt pends with the recorded
+    // fingerprint; nothing is trusted yet.
+    let profile_ok2 = test_profile("p-ok2", sshd.port, Some(secret_id.clone()));
+    connection_manager::profile_store::ProfileStore::new(w.db.clone())
+        .save(&profile_ok2)
+        .unwrap();
     let outcome = engine.attempt("p-ok").await;
-    assert_eq!(outcome, AttemptOutcome::Connected);
+    assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::HostKeyRejected));
 
-    // TOFU recorded the host key row.
     let repo = KnownHostsRepo::new(w.db.clone());
     let row = repo
         .find("127.0.0.1", sshd.port, "ssh-ed25519")
@@ -79,7 +101,20 @@ async fn password_auth_success_and_tofu_record() {
         .expect("tofu row");
     assert!(row.fingerprint.starts_with("SHA256:"));
     assert!(!row.public_key_blob.is_empty());
-    assert!(row.confirmed_at.is_some());
+    assert!(
+        row.confirmed_at.is_none(),
+        "first sighting must be unconfirmed"
+    );
+
+    // User accepts the fingerprint: confirm, then the reconnect is the accept.
+    confirm_host(&w.db, "127.0.0.1", sshd.port);
+    let outcome2 = engine.attempt("p-ok2").await;
+    assert_eq!(outcome2, AttemptOutcome::Connected);
+    let row2 = repo
+        .find("127.0.0.1", sshd.port, "ssh-ed25519")
+        .unwrap()
+        .expect("tofu row");
+    assert!(row2.confirmed_at.is_some());
 
     // Session parked for the terminal engine (P2-03).
     assert_eq!(engine.session_count().await, 1);
@@ -100,6 +135,11 @@ async fn wrong_password_maps_to_auth_failed() {
         .unwrap();
 
     let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    // TOFU pends before the auth stage; confirm, then the wrong password
+    // honestly fails with AuthFailed on the retry.
+    let outcome = engine.attempt("p-bad").await;
+    assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::HostKeyRejected));
+    confirm_host(&w.db, "127.0.0.1", sshd.port);
     let outcome = engine.attempt("p-bad").await;
     assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::AuthFailed));
     assert_eq!(engine.session_count().await, 0);
@@ -115,8 +155,12 @@ async fn missing_secret_fails_before_auth() {
         .unwrap();
 
     let engine = SshEngine::new(w.db.clone(), w.vault.clone());
-    // Vault lookup of the unknown secret happens before any SSH auth:
-    // NotFound is the honest code (nothing reached the server).
+    // Host-key verification runs before auth material is resolved; the TOFU
+    // pend fires first. After the user confirms, the vault lookup of the
+    // unknown secret fails with NotFound (nothing reached auth).
+    let outcome = engine.attempt("p-missing").await;
+    assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::HostKeyRejected));
+    confirm_host(&w.db, "127.0.0.1", sshd.port);
     let outcome = engine.attempt("p-missing").await;
     assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::NotFound));
     assert_eq!(engine.session_count().await, 0);
@@ -136,6 +180,12 @@ async fn changed_host_key_rejected_by_tofu() {
         .save(&profile)
         .unwrap();
     let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    // First attempt pends (P2-05); user confirms; retry connects.
+    assert_eq!(
+        engine.attempt("p-tofu").await,
+        AttemptOutcome::Failed(ErrorCode::HostKeyRejected)
+    );
+    confirm_host(&w.db, "127.0.0.1", sshd1.port);
     assert_eq!(engine.attempt("p-tofu").await, AttemptOutcome::Connected);
 
     // Second fixture on the SAME host:port would need the same port; instead
@@ -244,6 +294,10 @@ async fn pubkey_auth_success_end_to_end() {
         .unwrap();
 
     let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    // TOFU pends on first sight (P2-05); confirm, then reconnect succeeds.
+    let outcome = engine.attempt("p-pubkey").await;
+    assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::HostKeyRejected));
+    confirm_host(&w.db, "127.0.0.1", sshd.port);
     let outcome = engine.attempt("p-pubkey").await;
     assert_eq!(outcome, AttemptOutcome::Connected);
 }
@@ -275,6 +329,10 @@ async fn keyboard_interactive_auth_success_end_to_end() {
         .unwrap();
 
     let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    // TOFU pends on first sight (P2-05); confirm, then reconnect succeeds.
+    let outcome = engine.attempt("p-kbd").await;
+    assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::HostKeyRejected));
+    confirm_host(&w.db, "127.0.0.1", sshd.port);
     let outcome = engine.attempt("p-kbd").await;
     assert_eq!(outcome, AttemptOutcome::Connected);
 }
@@ -306,6 +364,11 @@ async fn agent_auth_fails_honestly_without_agent() {
         .unwrap();
 
     let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    // TOFU pends first (before any auth stage); confirm, then the honest
+    // agent failure surfaces on the retry.
+    let outcome = engine.attempt("p-agent").await;
+    assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::HostKeyRejected));
+    confirm_host(&w.db, "127.0.0.1", sshd.port);
     let outcome = engine.attempt("p-agent").await;
     assert!(
         matches!(outcome, AttemptOutcome::Failed(ErrorCode::InvalidInput))
@@ -342,6 +405,10 @@ async fn wrong_username_fails_honestly() {
         .unwrap();
 
     let engine = SshEngine::new(w.db.clone(), w.vault.clone());
+    // TOFU pends before auth; confirm, then the wrong username honestly fails.
+    let outcome = engine.attempt("p-wronguser").await;
+    assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::HostKeyRejected));
+    confirm_host(&w.db, "127.0.0.1", sshd.port);
     let outcome = engine.attempt("p-wronguser").await;
     assert_eq!(outcome, AttemptOutcome::Failed(ErrorCode::AuthFailed));
 }

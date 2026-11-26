@@ -1,6 +1,14 @@
 # CHANGELOG — Remote Studio
 
 
+## 2026-11-27 — P2-05: known-hosts trust flow (explicit confirm, fingerprint surfacing)
+- Security gap closed: TOFU no longer auto-accepts first-sight host keys. The verifier records them **unconfirmed** and the connect fails with `trust-pending: new host key fingerprint <SHA256:…>`; only an explicit user accept (confirm) trusts the key — matching ssh-spec §3 and threat model T3.
+- New `KnownHostsService` (remote-studio-core): list / confirm(host, port) / forget(host, port) / lookup; `KnownHostsRepo::list()` added in app-db.
+- Bridge: `knownHosts()`, `knownHostConfirm(host, port)`, `knownHostForget(host, port)` (JNI `Core_` prefix; verified in packaged APK: 20 `Core_` exports).
+- Kotlin: trust prompt dialog (fingerprint + key type shown; Accept&connect / Reject&forget) and a Known Hosts management screen (trusted/pending per row, Forget).
+- Changed-key detection unchanged: confirmed key that changes = hard `HostKeyRejected` with both fingerprints.
+- Tests: 148/148 (new trust-service unit test; hostkey/sshd-integration/terminal/PTY tests updated for the pend→confirm→reconnect flow).
+
 ## 2026-11-27 — P2-04: terminal UI over bridge + session tabs (JNI naming fix)
 - New `TerminalService` in remote-studio-core: owned tokio runtime; real connect flow per profile, PTY sessions, input/resize/snapshot/close; snapshots are the true renderer grid state (cursor, scrollback, text lines).
 - ssh-engine now parks connection handles under the profile id so services can claim them after `ConnectionManager::connect`.

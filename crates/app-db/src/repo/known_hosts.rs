@@ -109,6 +109,35 @@ impl KnownHostsRepo {
             .map_err(|e| db_err("known_hosts.remove", e))?;
         Ok(n > 0)
     }
+
+    /// Lists all known-host rows (all hosts, newest first).
+    pub fn list(&self) -> AppResult<Vec<KnownHostRow>> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, host, port, key_type, fingerprint, public_key_blob,
+                        first_seen_at, confirmed_at
+                 FROM known_hosts ORDER BY first_seen_at DESC, host ASC",
+            )
+            .map_err(|e| db_err("known_hosts.list prepare", e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(KnownHostRow {
+                    id: Some(r.get(0)?),
+                    host: r.get(1)?,
+                    port: r.get::<_, i64>(2)? as u16,
+                    key_type: r.get(3)?,
+                    fingerprint: r.get(4)?,
+                    public_key_blob: r.get(5)?,
+                    first_seen_at: r.get(6)?,
+                    confirmed_at: r.get(7)?,
+                })
+            })
+            .map_err(|e| db_err("known_hosts.list query", e))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| db_err("known_hosts.list collect", e))?;
+        Ok(rows)
+    }
 }
 
 fn row_to_host(r: &rusqlite::Row<'_>) -> rusqlite::Result<KnownHostRow> {

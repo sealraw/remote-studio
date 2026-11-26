@@ -133,3 +133,10 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - `ScreenSnapshot` carries `text_lines` (attribute-stripped), cursor, grid size, scrollback length, drained event counts. The renderer grid holds full SGR attributes (P2-03); the P2-04 Compose view paints glyphs only.
 - Rejected: per-cell colors in every snapshot — would triple the JSON payload for the first UI milestone; tracked as explicit follow-up, not silently dropped.
 - Date: 2026-11-27.
+## D-021 — TOFU trust: confirm-then-reconnect instead of a mid-handshake prompt
+- **Context:** ssh-spec §3 + threat model T3 require explicit user acceptance of unknown host keys; P2-01 auto-accepted. russh's `check_server_key` is a synchronous bool callback inside the handshake — it cannot await a UI answer without a bridging redesign.
+- **Alternatives:** (i) unconfirmed record + fail with `trust-pending` + UI confirm + reconnect-as-accept; (ii) interactive accept via oneshot channel bridged from JNI into the callback.
+- **Selected:** (i).
+- **Reasoning:** Honest and simple: nothing is trusted before an explicit user action; the pend error carries the recorded fingerprint so the UI can show it from the store; reconnect is a real handshake with the now-confirmed key. (ii) needs JNI→async bridging, cancellation semantics, and a second handshake path for marginal UX gain at this stage.
+- **Consequences:** First connect to a new host always fails once (cost: one retry, no hidden trust); granularity is host:port across key types recorded for it; mid-handshake prompt remains a possible future upgrade (recorded, not silently dropped).
+- Date: 2026-11-27.

@@ -653,3 +653,93 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_terminalSessions<'local>(
         &serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into()),
     )
 }
+
+/// `knownHosts(): String` — JSON array of trust rows (no key blobs).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_knownHosts<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+) -> JString<'local> {
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    match crate::trust::KnownHostsService::new(rt.db().clone()).list() {
+        Ok(rows) => {
+            let s = serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into());
+            jstring_from(env, &s)
+        }
+        Err(e) => {
+            throw(env, &e.to_string());
+            null_jstring()
+        }
+    }
+}
+
+/// `knownHostConfirm(host, port): void` — explicit TOFU accept.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_knownHostConfirm(
+    env: &mut JNIEnv,
+    _class: JClass,
+    host: JString,
+    port: jint,
+) {
+    let h = match env.get_string(&host) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "knownHostConfirm: bad host");
+            return;
+        }
+    };
+    if port < 1 || port > 65535 {
+        throw(env, "knownHostConfirm: port out of range");
+        return;
+    }
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    if let Err(e) = crate::trust::KnownHostsService::new(rt.db().clone()).confirm(&h, port as u16) {
+        throw(env, &e.to_string());
+    }
+}
+
+/// `knownHostForget(host, port): void` — user-initiated trust removal.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_knownHostForget(
+    env: &mut JNIEnv,
+    _class: JClass,
+    host: JString,
+    port: jint,
+) {
+    let h = match env.get_string(&host) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "knownHostForget: bad host");
+            return;
+        }
+    };
+    if port < 1 || port > 65535 {
+        throw(env, "knownHostForget: port out of range");
+        return;
+    }
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    if let Err(e) = crate::trust::KnownHostsService::new(rt.db().clone()).forget(&h, port as u16) {
+        throw(env, &e.to_string());
+    }
+}

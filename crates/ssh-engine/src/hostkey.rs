@@ -31,7 +31,8 @@ fn fingerprint_of(key: &KeyData) -> String {
 pub enum HostKeyDecision {
     /// Key matches known/pinned state; proceed.
     Accept,
-    /// First sighting under TOFU; caller records + accepts.
+    /// Reserved for policy modes that trust on record (unused by the
+    /// explicit-confirm TOFU verifier since P2-05).
     AcceptAndRecord { fingerprint: String },
     /// Key differs from the recorded one (TOFU violation) or strict pin
     /// mismatch; connection must be rejected.
@@ -81,6 +82,12 @@ pub fn verifier_for(
 }
 
 /// TOFU verifier backed by the app-db `known_hosts` repo (real persistence).
+///
+/// P2-05 semantics (spec `docs/02-specifications/ssh-spec.md` §3 and threat
+/// model T3): a first sighting is stored **unconfirmed** and the connect
+/// fails with a `trust-pending` prompt; the user must explicitly accept via
+/// `KnownHostsService::confirm` before the key is trusted. A confirmed key
+/// that changes is a hard reject.
 pub struct TofuVerifier {
     repo: KnownHostsRepo,
 }
@@ -107,6 +114,8 @@ impl TofuVerifier {
             .unwrap_or(0);
         let blob = russh::keys::ssh_encoding::Encode::encode_vec(key)
             .map_err(|e| AppError::new(ErrorCode::Internal, format!("key blob encode: {e}")))?;
+        // Explicit-confirm TOFU: first sighting stays UNCONFIRMED. The key
+        // becomes trusted only when the user accepts the fingerprint prompt.
         self.repo.record(&KnownHostRow {
             id: None,
             host: host.to_string(),
@@ -115,7 +124,7 @@ impl TofuVerifier {
             fingerprint: fingerprint.to_string(),
             public_key_blob: blob,
             first_seen_at: now_ms,
-            confirmed_at: Some(now_ms),
+            confirmed_at: None,
         })
     }
 }
@@ -135,17 +144,32 @@ impl HostKeyVerifier for TofuVerifier {
 
         match existing {
             None => {
-                // First use: record now (TOFU accept at connect time; the UI
-                // prompt flow in P2-05 shows the fingerprint from this row).
+                // First use: record unconfirmed and fail the connect with the
+                // prompt data; the UI accept flow calls confirm() then
+                // reconnects — the reconnect is the real accept mechanism.
                 self.record(host, port, &key_type, &fingerprint, key.key_data())?;
-                Ok(HostKeyDecision::AcceptAndRecord { fingerprint })
+                Ok(HostKeyDecision::Reject {
+                    reason: format!("trust-pending: new host key fingerprint {fingerprint}"),
+                })
             }
-            Some(row) if row.fingerprint == fingerprint => Ok(HostKeyDecision::Accept),
+            // Same key as recorded…
+            Some(row) if row.fingerprint == fingerprint => {
+                if row.confirmed_at.is_some() {
+                    // …and explicitly confirmed: proceed.
+                    Ok(HostKeyDecision::Accept)
+                } else {
+                    // …but still pending user confirmation: keep prompting.
+                    Ok(HostKeyDecision::Reject {
+                        reason: format!("trust-pending: new host key fingerprint {fingerprint}"),
+                    })
+                }
+            }
             Some(row) => {
-                // Silent key change = MITM alarm; fail closed.
+                // Key change = MITM alarm; fail closed (regardless of the old
+                // row's confirmation state).
                 Ok(HostKeyDecision::Reject {
                     reason: format!(
-                        "host key changed: recorded {}, presented {}",
+                        "key-changed: host key changed: recorded {}, presented {}",
                         row.fingerprint, fingerprint
                     ),
                 })
@@ -200,27 +224,43 @@ mod hostkey_tests {
     }
 
     #[tokio::test]
-    async fn tofu_records_then_accepts_same_key() {
+    async fn tofu_pends_then_confirms_then_accepts() {
         let dir = tempfile::tempdir().unwrap();
         let db = app_db::Db::open(dir.path().join("t.db")).unwrap();
-        let verifier = TofuVerifier::new(db);
+        let verifier = TofuVerifier::new(db.clone());
         let key = ed25519_key().public_key().clone();
 
+        // First sighting: recorded UNCONFIRMED and the connect must fail with
+        // the prompt data (explicit user accept per spec §3).
         let d1 = verifier.verify("p", "127.0.0.1", 22, &key).await.unwrap();
-        let fp = match d1 {
-            HostKeyDecision::AcceptAndRecord { fingerprint } => fingerprint,
-            other => panic!("expected record, got {other:?}"),
+        let fp = match &d1 {
+            HostKeyDecision::Reject { reason } if reason.starts_with("trust-pending") => reason
+                .trim_start_matches("trust-pending: new host key fingerprint ")
+                .to_string(),
+            other => panic!("expected trust-pending, got {other:?}"),
         };
         assert!(fp.starts_with("SHA256:"));
 
-        // Same key now plain-accepts (row exists).
+        // Still pending on reconnect: NOT trusted.
         let d2 = verifier.verify("p", "127.0.0.1", 22, &key).await.unwrap();
-        assert_eq!(d2, HostKeyDecision::Accept);
+        assert!(
+            matches!(&d2, HostKeyDecision::Reject { reason } if reason.starts_with("trust-pending"))
+        );
 
-        // Different key on same host: TOFU violation.
+        // Same key now plain-accepts after explicit confirmation.
+        let repo = KnownHostsRepo::new(db.clone());
+        let row = repo.find("127.0.0.1", 22, "ssh-ed25519").unwrap().unwrap();
+        assert!(row.confirmed_at.is_none());
+        repo.confirm("127.0.0.1", 22, "ssh-ed25519", 12345).unwrap();
+        let d3 = verifier.verify("p", "127.0.0.1", 22, &key).await.unwrap();
+        assert_eq!(d3, HostKeyDecision::Accept);
+
+        // Different key on a confirmed host: TOFU violation (hard reject).
         let other = ed25519_key().public_key().clone();
-        let d3 = verifier.verify("p", "127.0.0.1", 22, &other).await.unwrap();
-        assert!(matches!(d3, HostKeyDecision::Reject { .. }));
+        let d4 = verifier.verify("p", "127.0.0.1", 22, &other).await.unwrap();
+        assert!(
+            matches!(&d4, HostKeyDecision::Reject { reason } if reason.starts_with("key-changed"))
+        );
     }
 
     #[tokio::test]

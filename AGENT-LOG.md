@@ -236,3 +236,26 @@ Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS
 - Android: `scripts/build-android.sh debug` → cargo-ndk (arm64-v8a + x86_64) + gradle assembleDebug exit 0; APK 29.7 MB; javap shows all 15 native methods on `dev.remotestudio.core.Core`; packaged .so exports match the Kotlin class prefix.
 
 **Honest caveats:** terminal UI renders glyphs/geometry only (SGR colors exist in the grid but are not yet painted in Compose); snapshot poll is pull (no push pump); key-auth profile creation, known-hosts TOFU prompt UI, and foreground-service keepalive are P2-05+ scope; scroll regions/alt-screen caveats from A-11 still stand.
+
+## A-13 — 2026-11-27 — P2-05: known-hosts trust flow (explicit confirm, fingerprint surfacing)
+
+**Scope:** Closed the P2-01 security gap: `TofuVerifier` auto-accepted + auto-confirmed on first sight, while spec `docs/02-specifications/ssh-spec.md` §3 and threat-model T3 require an **explicit user accept**. Store already had `confirmed_at` for exactly this; the engine now honors it.
+
+**Rust:**
+- `TofuVerifier` (ssh-engine/hostkey.rs): first sighting recorded with `confirmed_at: None` and the connect **fails** with `trust-pending: new host key fingerprint <fp>`; unconfirmed row on reconnect keeps pending (never trusted silently); confirmed row + same key → `Accept`; confirmed row + different key → `key-changed: …` hard reject (unchanged).
+- `KnownHostsRepo::list()` added (app-db): all rows newest-first; key blobs stay in the store.
+- New `remote-studio-core/src/trust.rs` `KnownHostsService`: `list/confirm(host,port)/forget(host,port)/lookup(host,port)`; confirm/forget apply to every key type recorded for the host:port (matches the single-key reality of the UI prompt); unknown confirm → honest `NotFound`. Unit test covers pend→confirm→accept→forget round trip.
+- Bridge (android): `knownHosts()` → JSON rows (host/port/key_type/fingerprint/first_seen/confirmed_at), `knownHostConfirm(host, port)`, `knownHostForget(host, port)` with range checks; JNI prefix `Java_dev_remotestudio_core_Core_` (single `Core`).
+
+**Kotlin:**
+- `Core.kt`: 3 new natives + `TrustRow` data class + `knownHostRows()` typed wrapper (`confirmed` computed).
+- `MainActivity.kt`: trust prompt dialog on `HostKeyRejected` with `trust-pending` in the message — shows host:port + SHA-256 fingerprint + key type, Accept&connect (confirm → reconnect = the real accept), Reject&forget (`knownHostForget`); new Known Hosts management screen (trusted/pending chip per row, Forget).
+
+**Test evidence (real behavior, not re-pinned):**
+- hostkey unit: `tofu_pends_then_confirms_then_accepts` — first verify rejects with recorded fp, row unconfirmed, `confirm()` → Accept, different key → `key-changed` reject. Replaced the old auto-accept test.
+- sshd integration: `password_auth_success_and_tofu_record` proves the full flow against the real server — attempt 1 `Failed(HostKeyRejected)` + row `confirmed_at: None`, `confirm_host()` (UI-equivalent), attempt 2 `Connected` + row confirmed. All other dial-based tests (pubkey, kbd-interactive, wrong password, wrong username, missing secret, agent) updated for the honest ordering: TOFU pend fires before auth-stage errors; each asserts the new first outcome then the original expected error after confirm. `changed_host_key_rejected_by_tofu` still ends in `HostKeyRejected` (now with a confirmed foreign row pre-seeded).
+- terminal_service host tests: first `connect` pends, confirm, reconnect renders + echoes `svc-42`; ssh-terminal PTY/resize tests same pend→confirm→reconnect flow.
+- Workspace: **148/148** (147 + 1 new trust service test); fmt clean; clippy `-D warnings` exit 0.
+- Android: `scripts/build-android.sh debug` exit 0 (compileDebugKotlin + packageDebug ran, not up-to-date); packaged APK .so `nm -D`: **20** `Java_dev_remotestudio_core_Core_*` exports including `Core_knownHosts/Confirm/Forget`, 0 `CoreCore`.
+
+**Honest caveats:** the accept is confirm-then-reconnect (russh's `check_server_key` is a synchronous bool callback — a mid-handshake interactive prompt would need a callback redesign, recorded as a non-goal in the plan); fingerprint is shown but not out-of-band verified by the app (the user must compare); per-key-type confirm granularity not exposed (host:port granularity).

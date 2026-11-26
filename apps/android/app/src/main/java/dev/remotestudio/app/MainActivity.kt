@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
 private sealed interface Screen {
     data object Home : Screen
     data object Profiles : Screen
+    data object KnownHosts : Screen
     data class Terminal(val sessionId: String) : Screen
 }
 
@@ -82,8 +83,10 @@ private fun AppRoot() {
             )
             is Screen.Profiles -> ProfilesScreen(
                 onOpen = { sid -> screen = Screen.Terminal(sid) },
+                onKnownHosts = { screen = Screen.KnownHosts },
                 onBack = { screen = Screen.Home },
             )
+            is Screen.KnownHosts -> KnownHostsScreen(onBack = { screen = Screen.Home })
             is Screen.Terminal -> TerminalScreen(
                 sessionId = s.sessionId,
                 onClose = { screen = Screen.Home },
@@ -153,7 +156,11 @@ private fun HomeScreen(onProfiles: () -> Unit, onTerminal: (String) -> Unit, ref
 }
 
 @Composable
-private fun ProfilesScreen(onOpen: (String) -> Unit, onBack: () -> Unit) {
+private fun ProfilesScreen(
+    onOpen: (String) -> Unit,
+    onKnownHosts: () -> Unit,
+    onBack: () -> Unit,
+) {
     var profiles by remember { mutableStateOf(listOf<Core.Profile>()) }
     var name by remember { mutableStateOf("") }
     var host by remember { mutableStateOf("") }
@@ -161,6 +168,7 @@ private fun ProfilesScreen(onOpen: (String) -> Unit, onBack: () -> Unit) {
     var user by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var trustPrompt by remember { mutableStateOf<TrustPromptState?>(null) }
 
     fun reload() {
         profiles = runCatching { Core.profiles() }.getOrElse { emptyList() }
@@ -173,13 +181,25 @@ private fun ProfilesScreen(onOpen: (String) -> Unit, onBack: () -> Unit) {
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Hosts", style = MaterialTheme.typography.titleLarge)
-            OutlinedButton(onClick = onBack) { Text("Back") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onKnownHosts) { Text("Known hosts") }
+                OutlinedButton(onClick = onBack) { Text("Back") }
+            }
         }
         profiles.forEach { p ->
             OutlinedButton(onClick = {
                 runCatching { Core.terminalConnect(p.id) }
                     .onSuccess { sid -> onOpen(sid ?: return@OutlinedButton) }
-                    .onFailure { e -> error = e.message }
+                    .onFailure { e ->
+                        if (e.message?.contains("trust-pending") == true) {
+                            // First use of this host key: surface the recorded
+                            // fingerprint for an explicit accept (spec §3).
+                            trustPrompt = TrustPromptState(p.host, p.port)
+                            error = null
+                        } else {
+                            error = e.message
+                        }
+                    }
             }) { Text("${p.name} — ${p.username}@${p.host}:${p.port}") }
         }
         Text("New host (password auth)", style = MaterialTheme.typography.titleMedium)
@@ -199,6 +219,73 @@ private fun ProfilesScreen(onOpen: (String) -> Unit, onBack: () -> Unit) {
         }) { Text("Save host") }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
+    trustPrompt?.let { state ->
+        TrustPromptDialog(
+            state = state,
+            onAcceptRetry = {
+                val ok = runCatching { Core.knownHostConfirm(state.host, state.port) }.isSuccess
+                trustPrompt = null
+                if (ok) {
+                    // The reconnect is the real accept: retry the matching profile.
+                    profiles.firstOrNull { it.host == state.host && it.port == state.port }?.let { p ->
+                        runCatching { Core.terminalConnect(p.id) }
+                            .onSuccess { sid -> onOpen(sid ?: return@let) }
+                            .onFailure { e -> error = e.message }
+                    }
+                } else {
+                    error = "could not record trust for ${state.host}:${state.port}"
+                }
+            },
+            onRejectForget = {
+                runCatching { Core.knownHostForget(state.host, state.port) }
+                trustPrompt = null
+                error = "Connection canceled: ${state.host} not trusted"
+            },
+            onDismiss = { trustPrompt = null },
+        )
+    }
+}
+
+/** Pending host-key trust decision keyed by (host, port). */
+private data class TrustPromptState(val host: String, val port: Int)
+
+@Composable
+private fun TrustPromptDialog(
+    state: TrustPromptState,
+    onAcceptRetry: () -> Unit,
+    onRejectForget: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    // The recorded fingerprint for this host:port comes from the trust store
+    // (the verifier saved it unconfirmed on first sighting).
+    var rows by remember { mutableStateOf(listOf<Core.TrustRow>()) }
+    LaunchedEffect(state) {
+        rows = runCatching { Core.knownHostRows() }
+            .getOrElse { emptyList() }
+            .filter { it.host == state.host && it.port == state.port }
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Unknown host key") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("First connection to ${state.host}:${state.port}.")
+                Text("Fingerprint (SHA-256):", style = MaterialTheme.typography.labelLarge)
+                rows.forEach { r ->
+                    Text(r.fingerprint, fontFamily = FontFamily.Monospace)
+                    Text(r.keyType, style = MaterialTheme.typography.bodySmall)
+                }
+                if (rows.isEmpty()) Text("(recording key… retry to refresh)")
+                Text("Verify out-of-band before trusting. Accept only if it matches.", style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            Button(onClick = onAcceptRetry) { Text("Accept & connect") }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onRejectForget) { Text("Reject & forget") }
+        },
+    )
 }
 
 @Composable
@@ -271,5 +358,44 @@ private fun TerminalScreen(sessionId: String, onClose: () -> Unit) {
                 }) { Text("Send") }
             }
         }
+    }
+}
+
+@Composable
+private fun KnownHostsScreen(onBack: () -> Unit) {
+    var rows by remember { mutableStateOf(listOf<Core.TrustRow>()) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun reload() {
+        rows = runCatching { Core.knownHostRows() }.getOrElse { emptyList() }
+    }
+    LaunchedEffect(Unit) { reload() }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Known hosts", style = MaterialTheme.typography.titleLarge)
+            OutlinedButton(onClick = onBack) { Text("Back") }
+        }
+        if (rows.isEmpty()) Text("No hosts recorded yet.")
+        rows.forEach { r ->
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text("${r.host}:${r.port} — ${r.keyType}", style = MaterialTheme.typography.titleSmall)
+                Text(r.fingerprint, fontFamily = FontFamily.Monospace)
+                Text(
+                    if (r.confirmed) "trusted" else "pending confirmation",
+                    color = if (r.confirmed) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.error,
+                )
+                OutlinedButton(onClick = {
+                    runCatching { Core.knownHostForget(r.host, r.port) }
+                        .onSuccess { reload() }
+                        .onFailure { e -> error = e.message }
+                }) { Text("Forget") }
+            }
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }

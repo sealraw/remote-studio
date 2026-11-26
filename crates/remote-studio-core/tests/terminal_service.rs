@@ -44,6 +44,17 @@ fn password_profile(
     profile.id
 }
 
+/// Explicit TOFU accept for the fixture host: confirms all recorded rows.
+fn confirm_fixture_host(rt: &remote_studio_core::runtime::Runtime) {
+    use app_db::repo::WithDb;
+    let repo = app_db::repo::known_hosts::KnownHostsRepo::new(rt.db().clone());
+    let now_ms = 1_700_000_000_000i64;
+    for row in repo.list().unwrap() {
+        repo.confirm(&row.host, row.port, &row.key_type, now_ms)
+            .unwrap();
+    }
+}
+
 #[test]
 fn terminal_service_connects_renders_and_echoes() {
     let sshd = ssh_engine::SshdFixture::spawn().expect("sshd fixture");
@@ -59,6 +70,14 @@ fn terminal_service_connects_renders_and_echoes() {
     );
 
     let svc = TerminalService::new(rt.ssh_engine().clone());
+    // Explicit-confirm TOFU (P2-05): first connect pends on the host key.
+    let pending = svc.connect(&pid, rt.manager());
+    assert!(
+        matches!(&pending, Err(e) if e.code == app_errors::ErrorCode::HostKeyRejected),
+        "first connect must pend on the host key, got {pending:?}"
+    );
+    // User accepts the fingerprint, then reconnects (the real accept flow).
+    confirm_fixture_host(&rt);
     let sid = svc.connect(&pid, rt.manager()).expect("terminal connect");
     assert!(!sid.is_empty());
 
@@ -121,6 +140,10 @@ fn terminal_service_bad_input_fails_after_close() {
         &sshd.password,
     );
     let svc = TerminalService::new(rt.ssh_engine().clone());
+    // TOFU pends on first sight; confirm, then reconnect to get a session.
+    let pending = svc.connect(&pid, rt.manager());
+    assert!(pending.is_err(), "first connect must pend on the host key");
+    confirm_fixture_host(&rt);
     let sid = svc.connect(&pid, rt.manager()).unwrap();
     svc.close(&sid).unwrap();
     svc.remove(&sid);

@@ -82,7 +82,14 @@ Statuses: NOT STARTED / IN PROGRESS / DONE / BLOCKED. Every task lists dependenc
   - Output: Kotlin — `Core.kt` new bindings; MainActivity three real screens: vault unlock/create flow, profile list + create form (password auth), terminal view with session tabs (LazyRow chips), 100 ms poll of `terminalScreen`, monospace text-grid render with cursor highlight, IME send appends \r.
   - Non-goals: colors in the UI renderer (grid attributes exist; Compose color spans later), key-auth profile UI, callback push pump (still pull per D-014), foreground service.
   - Acceptance: service host tests green vs real sshd; cargo gates clean; gradle assembleDebug compiles; commit `feat(p2-04)`.
-- P2-05 known-hosts store + TOFU security flow.
+- P2-05 known-hosts store + TOFU security flow. **DONE**
+  - Deps: P2-01 (TofuVerifier auto-records), P2-04 (bridge + TerminalService pattern), spec `docs/02-specifications/ssh-spec.md` §3 ("Unknown + TOFU allowed → surface fingerprint to UI, explicit user accept, persist").
+  - Gap closed: P2-01's TofuVerifier auto-accepted and **confirmed** on first sight — the spec and threat model T3 require an **explicit user accept**. The store already had `confirmed_at` for exactly this; the engine never honored the distinction.
+  - Output: `TofuVerifier` now records first sightings with `confirmed_at: None` (PendingTrust) and rejects the connect with the recorded fingerprint, host, key type — the UI surfaces it. `KnownHostsService::confirm(host, port)` sets `confirmed_at` and returns the trust row; `forget(host, port)` removes entries; `list()` returns all rows (no key blobs over the bridge). Subsequent connects: unconfirmed row → PendingTrust again (still not trusted); confirmed row + same fingerprint → Accept; confirmed row + different key → Reject (TOFU violation, unchanged).
+  - Output: bridge — `knownHosts()` (JSON list), `knownHostConfirm(host, port)`, `knownHostForget(host, port)`; terminal connect error carries `[HostKeyRejected] trust-pending|key-changed|…` so Kotlin can branch honestly (no invented mid-connect callback; reconnect after confirm is the real accept mechanism).
+  - Output: Kotlin — trust prompt dialog on `HostKeyRejected` (shows host/fingerprint, Confirm = `knownHostConfirm` + auto-retry connect, Cancel = forget), Known Hosts management screen (list + forget).
+  - Non-goals: key-type pinning UI, OpenSSH known_hosts file import/export (separate milestone), mid-handshake interactive prompt (needs callback bridge redesign).
+  - Acceptance: hostkey unit tests updated to new semantics (pending → confirm → accept; changed-key reject); sshd integration: first connect → PendingTrust error + unconfirmed row; confirm → second connect succeeds (pubkey + terminal e2e unchanged); gates clean; assembleDebug; commit `feat(p2-05)`.
 
 ## Phases 3–10
 Detailed task breakdowns are authored at each phase entry (kept out of this file until their interfaces are established — directive §5/§23 forbids speculative filler).

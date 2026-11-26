@@ -261,8 +261,23 @@ mod tests {
             .save(&profile)
             .unwrap();
 
-        let engine = ssh_engine::SshEngine::new(db, vault);
+        let engine = ssh_engine::SshEngine::new(db.clone(), vault);
         use connection_manager::engine::{AttemptOutcome, ProtocolEngine};
+        // Explicit-confirm TOFU (P2-05): first attempt pends on the host key;
+        // confirm the recorded row, then reconnect for the parked handle.
+        assert_eq!(
+            engine.attempt("p-pty").await,
+            AttemptOutcome::Failed(app_errors::ErrorCode::HostKeyRejected)
+        );
+        {
+            use app_db::repo::WithDb;
+            let repo = app_db::repo::known_hosts::KnownHostsRepo::new(db.clone());
+            let now_ms = 1_700_000_000_000i64;
+            for row in repo.list().unwrap() {
+                repo.confirm(&row.host, row.port, &row.key_type, now_ms)
+                    .unwrap();
+            }
+        }
         assert_eq!(engine.attempt("p-pty").await, AttemptOutcome::Connected);
         let sessions = engine.session_ids().await;
         assert_eq!(sessions.len(), 1);
@@ -352,8 +367,22 @@ mod tests {
             .save(&profile)
             .unwrap();
 
-        let engine = ssh_engine::SshEngine::new(db, vault);
+        let engine = ssh_engine::SshEngine::new(db.clone(), vault);
         use connection_manager::engine::{AttemptOutcome, ProtocolEngine};
+        // Explicit-confirm TOFU (P2-05): pend, confirm, reconnect.
+        assert_eq!(
+            engine.attempt("p-pty-rs").await,
+            AttemptOutcome::Failed(app_errors::ErrorCode::HostKeyRejected)
+        );
+        {
+            use app_db::repo::WithDb;
+            let repo = app_db::repo::known_hosts::KnownHostsRepo::new(db.clone());
+            let now_ms = 1_700_000_000_000i64;
+            for row in repo.list().unwrap() {
+                repo.confirm(&row.host, row.port, &row.key_type, now_ms)
+                    .unwrap();
+            }
+        }
         assert_eq!(engine.attempt("p-pty-rs").await, AttemptOutcome::Connected);
         let sessions = engine.session_ids().await;
         let handle = engine.take_session(&sessions[0]).await.unwrap();

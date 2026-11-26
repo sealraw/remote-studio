@@ -7,3 +7,4 @@ pub mod bridge;
 pub mod runtime;
 pub mod settings_defs;
 pub mod terminal;
+pub mod trust;

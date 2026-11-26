@@ -33,6 +33,9 @@ object Core {
     external fun terminalScreen(sessionId: String): String?
     external fun terminalClose(sessionId: String)
     external fun terminalSessions(): String?
+    external fun knownHosts(): String?
+    external fun knownHostConfirm(host: String, port: Int)
+    external fun knownHostForget(host: String, port: Int)
 
     /** Initializes the core runtime against the app-private data dir. */
     fun init(dataDir: String) {
@@ -97,5 +100,34 @@ object Core {
             renderedSinceLast = o.getLong("rendered_since_last"),
             closed = o.getBoolean("closed"),
         )
+    }
+
+    /** Known-host trust row from knownHosts(). */
+    data class TrustRow(
+        val host: String,
+        val port: Int,
+        val keyType: String,
+        val fingerprint: String,
+        val firstSeenAt: Long,
+        val confirmedAt: Long?,
+    ) {
+        val confirmed: Boolean get() = confirmedAt != null
+    }
+
+    /** All known-host trust rows (newest first; no key blobs). */
+    fun knownHostRows(): List<TrustRow> {
+        val raw = knownHosts() ?: return emptyList()
+        val arr = JSONArray(raw)
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            TrustRow(
+                host = o.getString("host"),
+                port = o.getInt("port"),
+                keyType = o.getString("key_type"),
+                fingerprint = o.getString("fingerprint"),
+                firstSeenAt = o.getLong("first_seen_at"),
+                confirmedAt = if (o.isNull("confirmed_at")) null else o.getLong("confirmed_at"),
+            )
+        }
     }
 }
