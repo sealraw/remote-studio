@@ -1,0 +1,188 @@
+//! Plain-Rust runtime wired from the P1 crates. The JNI bridge is a thin
+//! orchestrator over this; everything here is host-testable without Android.
+
+use app_db::Db;
+use app_events::{EventBus, Receiver};
+use app_errors::{AppError, AppResult};
+use connection_manager::profile_store::ProfileStore;
+use connection_manager::{ConnectionManager, EngineRegistry, Lifecycle, ReconnectPolicy};
+use credential_vault::{Vault, VaultStatus};
+use settings_engine::SettingsEngine;
+use std::sync::Arc;
+
+/// Handle id for the singleton runtime across the JNI boundary.
+pub type RuntimeHandle = u64;
+
+/// Runtime: owns DB, bus, settings, vault, connection manager.
+pub struct Runtime {
+    db: Db,
+    bus: EventBus,
+    settings: SettingsEngine,
+    vault: Vault,
+    manager: ConnectionManager,
+}
+
+impl Runtime {
+    /// Opens (or creates) the app database under `data_dir` and wires services.
+    pub fn init(data_dir: &str) -> AppResult<Self> {
+        std::fs::create_dir_all(data_dir)
+            .map_err(|e| AppError::new(app_errors::ErrorCode::Internal, format!("data dir: {e}")))?;
+        let db = Db::open(std::path::Path::new(data_dir).join("remote-studio.db"))?;
+        let bus = EventBus::new();
+        let settings = SettingsEngine::new(db.clone(), bus.clone(), crate::settings_defs::builtin_defs())?;
+        let vault = Vault::new(db.clone(), bus.clone());
+        // P1 ships the loopback test transport only; real engines land with P2
+        // transports and register here at startup.
+        let engines = EngineRegistry::default();
+        let registry = connection_manager::SessionRegistry::new(bus.clone(), 0);
+        let manager = ConnectionManager::new(
+            db.clone(),
+            bus.clone(),
+            registry,
+            engines,
+            Lifecycle { auto_reconnect: true },
+            ReconnectPolicy::default(),
+        )?;
+        Ok(Self { db, bus, settings, vault, manager })
+    }
+
+    /// Database handle (for repos that need direct access).
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
+    /// Event bus.
+    pub fn bus(&self) -> &EventBus {
+        &self.bus
+    }
+
+    /// Settings engine.
+    pub fn settings(&self) -> &SettingsEngine {
+        &self.settings
+    }
+
+    /// Credential vault.
+    pub fn vault(&self) -> &Vault {
+        &self.vault
+    }
+
+    /// Connection manager.
+    pub fn manager(&self) -> &ConnectionManager {
+        &self.manager
+    }
+
+    /// Profile store over the runtime DB.
+    pub fn profiles(&self) -> ProfileStore {
+        ProfileStore::new(self.db.clone())
+    }
+
+    /// Vault status as a stable int for the JNI surface:
+    /// 0 = uninitialized, 1 = unlocked, 2 = locked.
+    pub fn vault_status_code(&self) -> i32 {
+        match self.vault.status() {
+            VaultStatus::Uninitialized => 0,
+            VaultStatus::Unlocked => 1,
+            VaultStatus::Locked => 2,
+        }
+    }
+
+    /// Unlocks the vault with a passphrase. The stored header carries the
+    /// KDF salt; unlock re-derives the key with it and verifies the check.
+    pub fn vault_unlock(&self, passphrase: &str) -> AppResult<()> {
+        let secret = secrecy_passphrase(passphrase);
+        let header = {
+            use app_db::repo::WithDb;
+            credential_vault::repo::VaultRepo::new(self.db.clone())
+                .load_header()?
+                .ok_or_else(|| AppError::new(app_errors::ErrorCode::NotFound, "no vault exists"))?
+        };
+        let salt: [u8; 16] = credential_vault::repo::b64_decode(&header.kdf.salt_b64)?
+            .try_into()
+            .map_err(|_| AppError::new(app_errors::ErrorCode::VaultIntegrity, "bad stored salt"))?;
+        let provider = credential_vault::provider::PassphraseKeyProvider::with_salt(secret, salt);
+        self.vault.open(&provider)
+    }
+
+    /// Creates the vault with a passphrase. Fails if one already exists.
+    pub fn vault_create(&self, passphrase: &str) -> AppResult<()> {
+        let provider = credential_vault::provider::PassphraseKeyProvider::new(secrecy_passphrase(passphrase))?;
+        self.vault.create(&provider)
+    }
+
+
+    /// Subscribes to all event categories (single stream for the UI eventPump).
+    pub fn subscribe_all(&self) -> Receiver {
+        use app_events::Category;
+        self.bus.subscribe(&[
+            Category::Connection,
+            Category::Session,
+            Category::Settings,
+            Category::Vault,
+            Category::Transfer,
+            Category::Monitor,
+            Category::Automation,
+            Category::Diagnostics,
+            Category::Error,
+        ])
+    }
+}
+
+fn secrecy_passphrase(p: &str) -> secrecy::SecretBox<str> {
+    use secrecy::SecretBox;
+    SecretBox::new(p.to_string().into_boxed_str())
+}
+
+/// Crate version for `coreVersion()`.
+pub fn core_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// Shared convenience: an `Arc`-ed runtime pointer for the JNI layer.
+pub type SharedRuntime = Arc<Runtime>;
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+
+    #[test]
+    fn init_wires_all_services() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::init(dir.path().to_str().unwrap()).unwrap();
+        assert_eq!(rt.vault_status_code(), 0, "uninitialized vault");
+        assert_eq!(core_version(), "0.1.0");
+        // Settings defs are registered and readable with defaults.
+        let eff = rt.settings().get_effective(None, None, "terminal.font.size").unwrap();
+        assert_eq!(eff.value, serde_json::json!({"t":"int","v":14}));
+    }
+
+    #[test]
+    fn vault_lifecycle_over_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::init(dir.path().to_str().unwrap()).unwrap();
+        assert!(rt.vault_unlock("pass").is_err(), "no vault yet");
+        rt.vault_create("hunter2").unwrap();
+        assert_eq!(rt.vault_status_code(), 1);
+        rt.vault().lock();
+        assert_eq!(rt.vault_status_code(), 2);
+        rt.vault_unlock("hunter2").unwrap();
+        assert_eq!(rt.vault_status_code(), 1);
+        assert!(rt.vault_unlock("wrong").is_err());
+    }
+
+    #[test]
+    fn event_stream_delivers_after_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::init(dir.path().to_str().unwrap()).unwrap();
+        let mut rx = rt.subscribe_all();
+        rt.bus().publish(app_events::events::Event::Vault(
+            app_events::events::VaultEvent::LockStateChanged { locked: true },
+        ));
+        let got = rx.try_recv().unwrap().unwrap();
+        match got {
+            app_events::events::Event::Vault(app_events::events::VaultEvent::LockStateChanged { locked }) => {
+                assert!(locked);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+}

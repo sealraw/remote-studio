@@ -1,0 +1,67 @@
+//! Builtin setting definitions exposed to the settings engine (P1-05).
+//!
+//! Only real, engine-validated definitions; ranges match UI needs.
+
+use settings_engine::def::{ApplicationPoint, Range, Scope, SettingDef, ValueType};
+use serde_json::json;
+
+/// The builtin definitions shipped with the app shell.
+pub fn builtin_defs() -> Vec<SettingDef> {
+    vec![
+        SettingDef {
+            id: "terminal.font.size".into(),
+            value_type: ValueType::Int,
+            default: json!({"t":"int","v":14}),
+            range: Some(Range { min: 8.0, max: 48.0 }),
+            enum_variants: None,
+            allowed_scopes: vec![Scope::Global, Scope::Server],
+            description: "Terminal font size".into(),
+            keywords: vec!["font".into()],
+            applies: ApplicationPoint::Immediate,
+        },
+        SettingDef {
+            id: "terminal.scrollback.lines".into(),
+            value_type: ValueType::Int,
+            default: json!({"t":"int","v":5000}),
+            range: Some(Range { min: 100.0, max: 100_000.0 }),
+            enum_variants: None,
+            allowed_scopes: vec![Scope::Global],
+            description: "Scrollback buffer lines".into(),
+            keywords: vec!["scrollback".into()],
+            applies: ApplicationPoint::Immediate,
+        },
+        SettingDef {
+            id: "terminal.cursor.blink".into(),
+            value_type: ValueType::Bool,
+            default: json!({"t":"bool","v":true}),
+            range: None,
+            enum_variants: None,
+            allowed_scopes: vec![Scope::Global],
+            description: "Cursor blinks while terminal focused".into(),
+            keywords: vec!["cursor".into()],
+            applies: ApplicationPoint::Immediate,
+        },
+        SettingDef {
+            id: "connection.keepalive.interval".into(),
+            value_type: ValueType::Int,
+            default: json!({"t":"int","v":30}),
+            range: Some(Range { min: 0.0, max: 3600.0 }),
+            enum_variants: None,
+            allowed_scopes: vec![Scope::Global, Scope::Server, Scope::Protocol],
+            description: "Keepalive probe interval seconds (0 disables)".into(),
+            keywords: vec!["keepalive".into()],
+            applies: ApplicationPoint::Immediate,
+        },
+        SettingDef {
+            id: "security.host_key_policy".into(),
+            value_type: ValueType::Enum,
+            default: json!({"t":"enum","v":"tofu"}),
+            range: None,
+            enum_variants: Some(vec!["tofu".into(), "strict".into()]),
+            allowed_scopes: vec![Scope::Global, Scope::Server],
+            description: "Host key verification policy".into(),
+            keywords: vec!["security".into()],
+            applies: ApplicationPoint::Immediate,
+        },
+    ]
+}

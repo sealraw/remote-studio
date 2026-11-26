@@ -122,3 +122,17 @@ Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS
 **Notes:** getrandom 0.4.3 direct dep in connection-manager (vault's fill_random is pub(crate)); `LoopbackEngine` is a test transport exercising the engine trait, not a stand-in for real protocols.
 
 **Problems:** none open. **Remaining:** P1-05, P1-06.
+
+## A-07 — 2026-11-26 — P1-05: android shell + JNI bridge
+
+**Scope:** `crates/remote-studio-core` (cdylib+rlib; runtime wiring + 5 real settings defs + JNI bridge), `crates/credential-vault` (KDF-salt persistence fix), `apps/android` (Kotlin Compose shell, minSdk 26 per D-010), `scripts/build-android.sh`.
+
+**Test evidence:**
+- Host: `cargo test -p remote-studio-core` → 3 passed (runtime wiring, vault lifecycle over runtime incl. unlock with salt read back from the stored header, event-stream delivery). Vault suite 23/23 after the `kdf_salt` trait addition. Workspace gates: fmt clean, clippy `-D warnings` clean.
+- Cross: `cargo ndk -t arm64-v8a -t x86_64 -o jniLibs build --release -p remote-studio-core` → both ELF .so built; `nm -D` shows all 8 `Java_dev_remotestudio_core_CoreCore_*` exports (nativeInit/nativeClose/coreVersion/settingsGet/settingsSet/vaultStatus/vaultUnlock/eventPump).
+- APK: `./gradlew assembleDebug` → BUILD SUCCESSFUL (37 tasks, gradle 8.14.3 wrapper, AGP 8.13.0); app-debug.apk 15.0 MB packages `lib/arm64-v8a/libremote_studio_core.so` + `lib/x86_64/libremote_studio_core.so` (verified via `unzip -l`).
+- Real bug fixed en route: vault header never persisted the Argon2id salt (`algorithm:"none"`, empty salt) → cross-restart unlock impossible. Fix: `KeyProvider::kdf_salt()` (D-015) + `Vault::create` writes `kdf_params_from(salt)`; runtime unlock re-derives salt from the header. Proven by the runtime vault-lifecycle test (create → reopen DB → unlock).
+
+**Honest caveats:** runtime-on-device verification blocked (no device/emulator in this environment) — JNI symbol presence and APK packaging are verified, but loadLibrary/Activity flow on a live Android system is NOT claimed. eventPump is pull-based (max 64/call, debug-format payloads) per D-014; typed JSON event payloads and callback push are P2. settingsSet writes global scope; per-scope UI plumbing lands with P2 settings screens.
+
+**Problems:** none open. **Remaining:** P1-06 close-out (verification report + docs sync).

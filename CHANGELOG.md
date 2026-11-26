@@ -1,5 +1,14 @@
 # CHANGELOG — Remote Studio
 
+
+## 2026-11-26 — P1-05: android shell + JNI bridge
+- `remote-studio-core` cdylib+rlib: `Runtime` wires Db + EventBus + SettingsEngine (5 real setting defs: font size, scrollback, cursor blink, keepalive interval, host-key policy) + Vault + EngineRegistry + SessionRegistry + ConnectionManager; host tests 3/3.
+- JNI bridge (`dev.remotestudio.core.CoreCore`, cfg-gated to android): nativeInit/nativeClose, coreVersion, settingsGet/settingsSet, vaultStatus/vaultUnlock, eventPump (pull-drain ≤64 events/call, D-014). 8 exports verified via `nm -D` on both cross-compiled .so.
+- cargo-ndk cross build verified: arm64-v8a + x86_64 release `libremote_studio_core.so` (ELF, correct machine types).
+- `apps/android`: Kotlin 2.0.21 + Compose (BOM 2024.12.01), AGP 8.13.0, minSdk 26/targetSdk 36 (D-010); `Core.kt` external-fun binding layer (exact JNI symbol match, `System.loadLibrary("remote_studio_core")`); MainActivity Phase-1 shell reads real core version/settings/vault status via the bridge; gradle wrapper 8.14.3.
+- `scripts/build-android.sh`: cargo ndk → jniLibs staging → gradlew assemble{Debug,Release}.
+- Vault bug fix (D-015): created headers now persist the Argon2id salt (`KeyProvider::kdf_salt()` + `kdf_params_from`), making cross-restart passphrase unlock actually possible; runtime unlock re-derives the salt from the stored header.
+- Gates: fmt clean, clippy `-D warnings` clean, `cargo test --workspace` → 104 passed (101 prior + 3 core). APK: assembleDebug SUCCESSFUL (15.0 MB, both ABIs in APK verified via `unzip -l`). On-device runtime NOT claimed (no device available).
 ## 2026-11-26 — P1-04: connection-manager
 - Connection profiles: typed model (7 protocols, HostSpec IPv4 octet-strict w/o leading zeros + malformed-quad rejection, IPv6 normalize, RFC 1123 DNS), AuthConfig referencing vault SecretIds only, transport (Tcp/WebSocket/SshTunnel), security (TOFU/strict+pinned fingerprint), timeouts with validated ranges. Validation errors carry FieldError payloads.
 - Lifecycle state machine: 7 states × 10 events, illegal transitions → `IllegalTransition` (fail-closed), auto-reconnect policy routing (ConnectionLost → Reconnecting when enabled), user disconnect wins over any auto path.

@@ -95,3 +95,15 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - **Selected:** `fn master_key(&self) -> AppResult<SecretBox<[u8]>>` — sync trait, sync Vault methods. If a future provider (e.g. biometric-prompted Keystore) needs async, wrap it in a provider adapter instead of forcing every caller async.
 - **Consequences:** Simpler P1 code and tests; Android path still open; spec doc updated to match implementation.
 - **Date:** 2026-11-26.
+
+## D-014 — eventPump is pull-based in P1
+- **Context:** The Compose UI needs core events. A JNI callback-based push requires a JVM-attached thread + callback registration; in P1 no engine emits events at high frequency, and a stray callback thread before the runtime exists would be a correctness hazard.
+- **Selected:** `eventPump(): String` drains up to 64 pending events per call into a JSON array (debug-format payloads in P1; typed JSON payloads land with P2 transports). UI polls while resumed. Callback-based async push (JNI `AttachCurrentThread` + listener interface) moves to P2 when SSH engines produce real event traffic.
+- **Consequences:** No background pumping, no missed-thread edge in P1; UI must poll; drain cap bounds JNI string size.
+- **Date:** 2026-11-26.
+
+## D-015 — Vault KDF salt is persisted via the provider, not out-of-band
+- **Context:** P1-05 runtime unlock must re-derive the Argon2id key across restarts, but `VaultHeader::new` wrote `kdf.algorithm="none"` with an empty salt, making unlock impossible without the caller remembering the salt (a latent bug found while wiring the JNI bridge).
+- **Selected:** `KeyProvider::kdf_salt()` (default `None`) + `PassphraseKeyProvider` override returning `Some(salt)`; `Vault::create` overwrites `header.kdf` with `kdf_params_from(salt)` before persisting. Unlock reads the salt back from the stored header (`VaultRepo::load_header` → base64 decode) — no side-channel salt storage.
+- **Consequences:** Cross-restart passphrase unlock works; soft providers keep `algorithm="none"`; header format unchanged (fields already existed). 23 vault tests stay green plus a new runtime unlock-across-reopen test path.
+- **Date:** 2026-11-26.

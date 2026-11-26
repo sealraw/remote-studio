@@ -96,6 +96,12 @@ impl Vault {
         }
         let key = provider.master_key()?;
         let header = VaultHeader::new(provider.id(), key.expose_secret())?;
+        // Persist the KDF params the provider used (Argon2id salt) so unlock
+        // can re-derive the same key without out-of-band salt exchange.
+        let mut header = header;
+        if let Some(salt) = provider.kdf_salt() {
+            header.kdf = crate::header::kdf_params_from(&salt);
+        }
         repo.store_header(&header)?;
         state.header = Some(header);
         state.key = Some(key);

@@ -1,2 +1,9 @@
 target/
 Cargo.lock
+*.apk
+build/
+.gradle/
+local.properties
+.idea/
+*.iml
+.kotlin/

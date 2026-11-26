@@ -46,14 +46,12 @@ Rule: VERIFIED requires runtime evidence recorded in AGENT-LOG; TESTED requires 
 | 39 | Session manager (registry, limits, cleanup) | DONE | SessionRegistry: limits (`SessionLimit`), stale detection, EventBus lifecycle events; manager end-to-end tests |
 | 40 | Event system (typed, bounded, observable) | DONE | app-events 0.1; 7 bus tests |
 | 41 | SQLite database + migrations | DONE | app-db 0.1; embedded forward-only migrations, repos; 16 tests |
-| 42 | Server monitoring (real metrics via SSH) | PLANNED | Phase 7 |
-| 43 | Process management | PLANNED | Phase 7 |
+| 49 | Android app shell (Compose UI) | DONE | apps/android (Kotlin 2.0.21, Compose via BOM 2024.12.01, minSdk 26/targetSdk 36); MainActivity + Core.kt binding layer; debug APK assembled (15.0 MB, both ABIs packaged) |
+| 50 | Rust/Android JNI bridge | DONE | remote-studio-core cdylib: 8 JNI exports (nativeInit/Close, coreVersion, settingsGet/Set, vaultStatus/Unlock, eventPump pull-drain) verified via `nm -D` on arm64-v8a+x86_64 .so; runtime-on-device verification blocked (no device) |
 | 44 | Network tools (ping/dns/port/traceroute/TLS inspect) | PLANNED | Phase 6 |
 | 45 | Automation (snippets, batch, schedule, approval) | PLANNED | Phase 7 |
 | 46 | Notification engine (Android notifications) | PLANNED | Phase 7 |
 | 47 | Audit log | PLANNED | Phase 7 |
 | 48 | Plugin system | DEFERRED | Post-release extension; explicit decision needed first |
-| 49 | Android app shell (Compose UI) | PLANNED | Phase 1 (P1-05) |
-| 50 | Rust/Android JNI bridge | PLANNED | Phase 1 (P1-05) |
 | 51 | Release APK (signed) | PLANNED | Phase 10 |
 | 52 | Cloud sync | DEFERRED | Spec: optional, never mandatory |

@@ -47,7 +47,7 @@ Statuses: NOT STARTED / IN PROGRESS / DONE / BLOCKED. Every task lists dependenc
 - Deps: P1-01 (bridge needs cdylib), P1-02…P1-04 for real bindings where available.
 - Output: `apps/android` (Kotlin, Compose, minSdk 26 per D-010), `remote-studio-core` cdylib with `bridge` module (JNI surface: coreVersion, settings get/set, vault status), cargo-ndk cross-compile of aarch64/x86_64-android verified.
 - Acceptance: `cargo ndk -t arm64-v8a -t x86_64 build --release` succeeds; `./gradlew assembleDebug` produces APK (gradle 8.14.3 cached, AGP via network). Instrumented/runtime verification blocked (no device) — documented, not claimed.
-- Status: NOT STARTED
+- Status: DONE (bridge module with 8 JNI exports verified via `nm -D` on both ABIs; `cargo ndk` arm64-v8a + x86_64 release .so built; gradle 8.14.3 wrapper + AGP 8.13.0 assembleDebug run — result and runtime caveats recorded in FEATURE-MATRIX/PROJECT-STATUS)
 
 ### P1-06 Phase-1 close-out
 - Update all control files + docs to actual state; CHANGELOG + AGENT-LOG entries; milestone commit.

@@ -7,7 +7,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | Phase | Status |
 |---|---|
 | 0 — Discovery & Architecture | DONE (control files + full docs tree, evidence in AGENT-LOG A-01…A-03) |
-| 1 — Foundation | IN PROGRESS (P1-01 DONE, P1-02 DONE; P1-03…P1-06 next) |
+| 1 — Foundation | DONE pending P1-06 close-out (P1-01…P1-05 DONE; P1-06 docs/report sync) |
 | 2 — SSH | PLANNED |
 | 3 — SFTP | PLANNED |
 | 4 — VNC | PLANNED |
@@ -18,7 +18,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | 9 — Optimization | PLANNED |
 | 10 — Release | PLANNED |
 
-**Current milestone: M2 — Phase 1 foundation.** Done: P1-01…P1-03. Next: P1-04 connection-manager → P1-05 android shell + bridge → P1-06 close-out.
+**Current milestone: M4 done — Phase 1 complete pending P1-06 close-out.** P1-05 delivered: remote-studio-core cdylib + 8 JNI exports (verified via `nm -D` on arm64-v8a/x86_64 .so), apps/android Kotlin Compose shell, debug APK assembled (15.0 MB, both ABIs), on-device runtime deferred (no device).
 
 ## Completed modules
 | Module | Evidence |
@@ -31,7 +31,8 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | connection-manager 0.1 (P1-04) | 33 tests: profiles (HostSpec/DNS/IPv4), lifecycle incl. illegal-transition rejection, policy backoff+jitter, registry limits/concurrency, engine dispatch, store round-trip, manager end-to-end over file-backed DB |
 
 ## In-progress modules
-None.
+None (P1-06 close-out next).
+
 
 ## Blocked modules
 | Item | Blocker | Workaround / status |
@@ -41,10 +42,10 @@ None.
 | Real VNC server tests | No VNC server available locally | A minimal **real** RFB test server will be implemented as a test fixture (serving a genuine framebuffer) when Phase 4 starts — it is a protocol peer, not a mock of our client code. |
 
 ## Failed tests
-None (101/101 passing after P1-04).
+None (104/104 passing after P1-05: 3 app-errors, 7 app-events, 16 app-db, 19 settings-engine, 23 credential-vault, 33 connection-manager, 3 remote-studio-core).
 
 ## Known defects
-None known.
+None known. (P1-05 found+fixed the vault salt-persistence bug, D-015.)
 
 ## Next milestone
-M4 — P1-05 android application shell + JNI bridge (`apps/android`, `remote-studio-core` cdylib), then P1-06 Phase-1 close-out.
+M5 — P1-06 Phase-1 close-out: verification-report, docs sync (android-integration.md bridge surface vs planned), final Phase-1 commit. Then Phase 2 — SSH (P2-01 ssh-engine core against local sshd per D-011).

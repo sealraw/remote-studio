@@ -17,6 +17,11 @@ pub trait KeyProvider: Send + Sync {
     fn master_key(&self) -> AppResult<SecretBox<[u8]>>;
     /// Stable provider id stored in the vault header.
     fn id(&self) -> &'static str;
+    /// The KDF salt this provider used, if any (persisted in the header so
+    /// unlock can re-derive the identical key). Default: none.
+    fn kdf_salt(&self) -> Option<[u8; 16]> {
+        None
+    }
 }
 
 /// Derives the master key from a user passphrase with Argon2id.
@@ -52,6 +57,10 @@ impl KeyProvider for PassphraseKeyProvider {
 
     fn id(&self) -> &'static str {
         "passphrase"
+    }
+
+    fn kdf_salt(&self) -> Option<[u8; 16]> {
+        Some(self.salt)
     }
 }
 
