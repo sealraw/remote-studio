@@ -84,6 +84,34 @@ pub enum SettingsEvent {
     Reset { scope: String },
 }
 
+/// Transfer events (category `Transfer`): progress/cancel surface for the
+/// transfer-engine queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data")]
+pub enum TransferEvent {
+    /// Transfer started (bytes_total when the size is known upfront).
+    Started {
+        transfer_id: String,
+        profile_id: String,
+        remote_path: String,
+        local_path: String,
+        direction: String, // "upload" | "download"
+        bytes_total: Option<u64>,
+    },
+    /// Bytes progressed (monotonic counter, emitted per chunk).
+    Progress {
+        transfer_id: String,
+        bytes_done: u64,
+        bytes_total: Option<u64>,
+    },
+    /// Terminal state.
+    Finished {
+        transfer_id: String,
+        outcome: String, // "done" | "failed" | "cancelled"
+        message: Option<String>,
+    },
+}
+
 /// Vault events (category `Vault`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data")]
@@ -121,6 +149,7 @@ pub enum Event {
     Session(SessionEvent),
     Settings(SettingsEvent),
     Vault(VaultEvent),
+    Transfer(TransferEvent),
     /// Explicit notification that a receiver missed events.
     Lagged {
         count: u64,
@@ -140,6 +169,7 @@ impl Event {
             Event::Session(_) => Category::Session,
             Event::Settings(_) => Category::Settings,
             Event::Vault(_) => Category::Vault,
+            Event::Transfer(_) => Category::Transfer,
             Event::Lagged { .. } => Category::Diagnostics,
         }
     }

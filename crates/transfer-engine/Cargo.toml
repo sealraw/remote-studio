@@ -1,0 +1,21 @@
+[package]
+name = "transfer-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+app-errors = { workspace = true }
+app-events = { workspace = true }
+sftp-engine = { workspace = true }
+russh-sftp = "2.4.0"
+tokio = { workspace = true, features = ["sync", "macros", "rt", "rt-multi-thread", "io-util", "time", "fs"] }
+
+[dev-dependencies]
+app-db = { workspace = true }
+connection-manager = { workspace = true }
+credential-vault = { workspace = true }
+ssh-engine = { path = "../ssh-engine" }
+file-manager = { path = "../file-manager" }
+secrecy = { workspace = true }
+tempfile = "3.23.0"

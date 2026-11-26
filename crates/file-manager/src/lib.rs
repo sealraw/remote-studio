@@ -112,18 +112,21 @@ impl FileManager {
                 path: entry.path(),
                 kind,
                 size: md.len(),
-                perms_octal: format!(
-                    "{:04o}",
-                    md.permissions().owner_read as u32 * 0o400
-                        | md.permissions().owner_write as u32 * 0o200
-                        | md.permissions().owner_exec as u32 * 0o100
-                        | md.permissions().group_read as u32 * 0o040
-                        | md.permissions().group_write as u32 * 0o020
-                        | md.permissions().group_exec as u32 * 0o010
-                        | md.permissions().other_read as u32 * 0o004
-                        | md.permissions().other_write as u32 * 0o002
-                        | md.permissions().other_exec as u32 * 0o001
-                ),
+                perms_octal: {
+                    let p = md.permissions();
+                    // Explicit parens: cast-then-multiply (clippy precedence).
+                    let b = |v: bool, bit: u32| if v { bit } else { 0 };
+                    let mode = b(p.owner_read, 0o400)
+                        | b(p.owner_write, 0o200)
+                        | b(p.owner_exec, 0o100)
+                        | b(p.group_read, 0o040)
+                        | b(p.group_write, 0o020)
+                        | b(p.group_exec, 0o010)
+                        | b(p.other_read, 0o004)
+                        | b(p.other_write, 0o002)
+                        | b(p.other_exec, 0o001);
+                    format!("{mode:04o}")
+                },
                 owner: md.user.clone(),
                 group: md.group.clone(),
                 mtime: md.mtime,

@@ -300,7 +300,7 @@ async fn chmod_roundtrip_and_permission_denied_mapping() {
 
     // permission-denied read maps to the typed error.
     let err = session.read("/root/.bash_history").await.err().unwrap();
-    let mapped = sftp_engine::map_status(format!("read /root/.bash_history"))(err);
+    let mapped = sftp_engine::map_status("read /root/.bash_history".to_string())(err);
     assert_eq!(mapped.code, ErrorCode::PermissionDenied);
 
     session.remove_file(&f).await.unwrap();

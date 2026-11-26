@@ -13,6 +13,7 @@ members = [
     "crates/ssh-terminal",
     "crates/sftp-engine",
     "crates/file-manager",
+    "crates/transfer-engine",
 ]
 
 [workspace.package]
@@ -38,6 +39,7 @@ tracing = "0.1.44"
 vte = "0.13.1"
 sftp-engine = { path = "crates/sftp-engine" }
 file-manager = { path = "crates/file-manager" }
+transfer-engine = { path = "crates/transfer-engine" }
 
 [profile.release]
 lto = "thin"

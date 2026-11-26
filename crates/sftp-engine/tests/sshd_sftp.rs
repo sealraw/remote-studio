@@ -135,7 +135,7 @@ async fn sftp_permission_denied_maps_to_typed_error() {
     // Read a root-only file as rstest: real server-side PermissionDenied.
     let err = h.session().read("/root/.bash_history").await.err();
     let e = err.expect("reading /root/.bash_history must fail as rstest");
-    let mapped = sftp_engine::map_status(format!("read /root/.bash_history"))(e);
+    let mapped = sftp_engine::map_status("read /root/.bash_history".to_string())(e);
     assert_eq!(
         mapped.code,
         ErrorCode::PermissionDenied,
