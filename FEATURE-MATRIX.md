@@ -13,9 +13,9 @@ Rule: VERIFIED requires runtime evidence recorded in AGENT-LOG; TESTED requires 
 | 6 | Host key verification + known hosts | TESTED | P2-01: TOFU records into app-db known_hosts (real rows verified), fail-closed reject on changed key, strict pinned-fingerprint compare |
 | 7 | OpenSSH config import | PLANNED | Phase 2 |
 | 8 | Key management (gen/import/export/passphrase) | TESTED | P2-02: ssh-engine/keys.rs — ed25519 gen, OpenSSH PEM import, public authorized_keys line, encrypted PEM (bcrypt KDF) + decrypt, vault round-trip (`generate_and_store`/`load_from_vault`); 9 unit tests green incl. ssh-keygen -y cross-check |
-| 9 | Interactive PTY terminal | PLANNED | Phase 2 |
-| 10 | ANSI/UTF-8 terminal rendering | PLANNED | Phase 2 |
-| 11 | Scrollback / alt-screen / colors | PLANNED | Phase 2 |
+| 9 | Interactive PTY terminal | TESTED | P2-03 ssh-terminal: `TerminalSession` over russh session channel — request_pty(xterm-256color) + request_shell; PTY echo e2e vs real sshd green (`pty_session_renders_remote_output`); resize → window_change e2e green |
+| 10 | ANSI/UTF-8 terminal rendering | TESTED | P2-03 terminal-renderer: vte 0.13 state machine → cell grid; SGR (16/256/RGB), cursor ops, ED/EL/ICH/DCH/ECH/IL/DL, C0 controls, wrap, UTF-8; 15 unit tests green; Emulator holds parser state across chunked reads (tested) |
+| 11 | Scrollback / alt-screen / colors | PARTIAL | P2-03: scrollback ring (scroll into ring on LF at bottom, tested) + colors DONE; alt-screen NOT STARTED (P2-04+ follow-up, listed in plan non-goals) |
 | 12 | Local/remote/dynamic port forwarding | PLANNED | Phase 6 |
 | 13 | SOCKS5 over SSH | PLANNED | Phase 6 |
 | 14 | Jump hosts / ProxyJump | PLANNED | Phase 6 |

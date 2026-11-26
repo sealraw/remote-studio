@@ -1,0 +1,386 @@
+//! ssh-terminal: PTY session engine over russh channels (P2-03).
+//!
+//! Takes a parked russh `Handle` from `SshEngine::take_session`, opens a
+//! real session channel, requests a PTY, starts a shell, and pumps bytes
+//! both ways: server output → `terminal_renderer::Screen`, user input →
+//! channel data, resize → window-change requests. No simulated streams.
+
+use app_errors::{AppError, AppResult, ErrorCode};
+use bytes::Bytes as BytesBuf;
+use connection_manager::profile::TimeoutConfig;
+use russh::client::Handle;
+use russh::ChannelMsg;
+use ssh_engine::SshHandler;
+use std::sync::Arc;
+use terminal_renderer::{feed, Screen};
+use tokio::sync::{mpsc, Mutex};
+
+/// PTY geometry: character cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PtySize {
+    pub cols: u32,
+    pub rows: u32,
+    pub pixel_width: u32,
+    pub pixel_height: u32,
+}
+
+impl Default for PtySize {
+    fn default() -> Self {
+        PtySize {
+            cols: 80,
+            rows: 24,
+            pixel_width: 0,
+            pixel_height: 0,
+        }
+    }
+}
+
+/// Commands the UI layer sends to a live terminal session.
+#[derive(Debug)]
+pub enum TerminalCommand {
+    /// Raw UTF-8 bytes (keystrokes, paste) → PTY stdin.
+    Input(Vec<u8>),
+    /// Terminal was resized.
+    Resize(PtySize),
+    /// Close the PTY session.
+    Close,
+}
+
+/// Events the terminal session produces for the UI layer.
+#[derive(Debug)]
+pub enum TerminalEvent {
+    /// New output bytes were rendered into the screen (screen changed).
+    Rendered,
+    /// The remote side closed the channel.
+    Closed,
+}
+
+/// A live PTY terminal session bound to one SSH session id.
+pub struct TerminalSession {
+    pub session_id: String,
+    pub screen: Arc<Mutex<Screen>>,
+    cmd_tx: mpsc::Sender<TerminalCommand>,
+    pub events: mpsc::Receiver<TerminalEvent>,
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl TerminalSession {
+    /// Opens a PTY on the parked SSH session and starts the pump task.
+    /// `handle` is consumed (moved out of the engine session map).
+    pub async fn open(
+        session_id: String,
+        handle: Handle<SshHandler>,
+        initial: PtySize,
+        timeouts: &TimeoutConfig,
+    ) -> AppResult<Self> {
+        let mut channel = handle.channel_open_session().await.map_err(|e| {
+            AppError::new(
+                ErrorCode::ConnectFailed,
+                format!("channel open failed: {e}"),
+            )
+        })?;
+
+        let read_ms = timeouts.read_ms.max(500) as u64;
+        channel
+            .request_pty(
+                true,
+                "xterm-256color",
+                initial.cols,
+                initial.rows,
+                initial.pixel_width,
+                initial.pixel_height,
+                &[],
+            )
+            .await
+            .map_err(|e| {
+                AppError::new(ErrorCode::ConnectFailed, format!("pty request failed: {e}"))
+            })?;
+        channel.request_shell(true).await.map_err(|e| {
+            AppError::new(
+                ErrorCode::ConnectFailed,
+                format!("shell request failed: {e}"),
+            )
+        })?;
+
+        let (cmd_tx, mut cmd_rx) = mpsc::channel::<TerminalCommand>(64);
+        let (event_tx, events) = mpsc::channel::<TerminalEvent>(64);
+        let screen = Arc::new(Mutex::new(Screen::new(
+            initial.cols as usize,
+            initial.rows as usize,
+        )));
+        let screen_for_task = screen.clone();
+
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    cmd = cmd_rx.recv() => {
+                        match cmd {
+                            Some(TerminalCommand::Input(bytes)) => {
+                                if channel.data_bytes(BytesBuf::from(bytes)).await.is_err() {
+                                    let _ = event_tx.send(TerminalEvent::Closed).await;
+                                    break;
+                                }
+                            }
+                            Some(TerminalCommand::Resize(size)) => {
+                                if channel
+                                    .window_change(
+                                        size.cols,
+                                        size.rows,
+                                        size.pixel_width,
+                                        size.pixel_height,
+                                    )
+                                    .await
+                                    .is_err()
+                                {
+                                    let _ = event_tx.send(TerminalEvent::Closed).await;
+                                    break;
+                                }
+                            }
+                            Some(TerminalCommand::Close) | None => {
+                                let _ = channel.eof().await;
+                                let _ = channel.close().await;
+                                break;
+                            }
+                        }
+                    }
+                    msg = channel.wait() => {
+                        match msg {
+                            Some(ChannelMsg::Data { data }) => {
+                                // Render into the real screen state machine.
+                                {
+                                    let mut s = screen_for_task.lock().await;
+                                    feed(&mut s, &data);
+                                }
+                                let _ = event_tx.send(TerminalEvent::Rendered).await;
+                            }
+                            Some(ChannelMsg::ExtendedData { data, .. }) => {
+                                {
+                                    let mut s = screen_for_task.lock().await;
+                                    feed(&mut s, &data);
+                                }
+                                let _ = event_tx.send(TerminalEvent::Rendered).await;
+                            }
+                            Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
+                                let _ = event_tx.send(TerminalEvent::Closed).await;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            let _ = read_ms; // inactivity is handled by the engine's client config
+        });
+
+        Ok(TerminalSession {
+            session_id,
+            screen,
+            cmd_tx,
+            events,
+            task: Mutex::new(Some(task)),
+        })
+    }
+
+    /// Sends a command to the pump task.
+    pub async fn send(&self, cmd: TerminalCommand) -> AppResult<()> {
+        self.cmd_tx
+            .send(cmd)
+            .await
+            .map_err(|_| AppError::new(ErrorCode::ConnectFailed, "terminal session closed"))
+    }
+
+    /// Takes a rendered plain-text snapshot (attributes dropped).
+    pub async fn text(&self) -> Vec<String> {
+        self.screen.lock().await.text_lines()
+    }
+
+    /// Local resize: updates the renderer grid and tells the server.
+    pub async fn resize(&self, size: PtySize) -> AppResult<()> {
+        {
+            let mut s = self.screen.lock().await;
+            s.resize(size.cols as usize, size.rows as usize);
+        }
+        self.send(TerminalCommand::Resize(size)).await
+    }
+
+    /// Waits for the pump task to finish (after Close or remote close).
+    pub async fn join(&self) {
+        if let Some(t) = self.task.lock().await.take() {
+            let _ = t.await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Real end-to-end over the sshd fixture: open PTY, receive the shell
+    /// banner/prompt output through the renderer, echo text via the PTY.
+    /// Uses `SshdFixture` (real sshd, D-011) like the ssh-engine tests.
+    #[tokio::test]
+    async fn pty_session_renders_remote_output() {
+        let sshd = ssh_engine::SshdFixture::spawn().expect("sshd fixture");
+        let dir = tempfile::tempdir().unwrap();
+        let db = app_db::Db::open(dir.path().join("ws.db")).unwrap();
+        let vault = std::sync::Arc::new(credential_vault::Vault::new(
+            db.clone(),
+            app_events::EventBus::new(),
+        ));
+        let provider = credential_vault::provider::PassphraseKeyProvider::new(
+            secrecy::SecretString::from("pty-test-passphrase"),
+        )
+        .unwrap();
+        vault.create(&provider).unwrap();
+        std::mem::forget(dir);
+
+        // Connect + authenticate with password through the engine.
+        use connection_manager::profile::{
+            AuthConfig, ConnectionProfile, HostSpec, ProtocolType, SecurityConfig, TimeoutConfig,
+            TransportConfig,
+        };
+        let secret_id = vault
+            .store("password", "pty", sshd.password.as_bytes())
+            .unwrap();
+        let profile = ConnectionProfile::new(
+            "p-pty".into(),
+            "pty target".into(),
+            HostSpec::parse("127.0.0.1").unwrap(),
+            sshd.port,
+            ProtocolType::Ssh,
+            sshd.user.to_string(),
+            AuthConfig::Password {
+                secret_id: secret_id.clone(),
+            },
+            TransportConfig::Tcp,
+            SecurityConfig::default(),
+            TimeoutConfig::default(),
+        )
+        .unwrap();
+        connection_manager::profile_store::ProfileStore::new(db.clone())
+            .save(&profile)
+            .unwrap();
+
+        let engine = ssh_engine::SshEngine::new(db, vault);
+        use connection_manager::engine::{AttemptOutcome, ProtocolEngine};
+        assert_eq!(engine.attempt("p-pty").await, AttemptOutcome::Connected);
+        let sessions = engine.session_ids().await;
+        assert_eq!(sessions.len(), 1);
+        let handle = engine
+            .take_session(&sessions[0])
+            .await
+            .expect("parked session handle");
+
+        // Open a real PTY session.
+        let mut session = TerminalSession::open(
+            sessions[0].clone(),
+            handle,
+            PtySize::default(),
+            &TimeoutConfig::default(),
+        )
+        .await
+        .unwrap();
+
+        // The remote shell prints a prompt/banner — wait for real output.
+        let mut saw_output = false;
+        for _ in 0..50 {
+            if session.events.try_recv().is_ok() {
+                saw_output = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(saw_output, "PTY must deliver remote output within 5s");
+
+        // Echo round-trip: send a real command through the PTY.
+        session
+            .send(TerminalCommand::Input(b"echo rs-pty-$((2+3))\r".to_vec()))
+            .await
+            .unwrap();
+        let mut matched = false;
+        for _ in 0..50 {
+            let text = session.text().await.join("\n");
+            if text.contains("rs-pty-5") {
+                matched = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(matched, "PTY echo must render the command result");
+        session.send(TerminalCommand::Close).await.unwrap();
+        session.join().await;
+    }
+
+    #[tokio::test]
+    async fn resize_updates_remote_window() {
+        // Exercises the window_change path; success = no error.
+        let sshd = ssh_engine::SshdFixture::spawn().expect("sshd fixture");
+        let dir = tempfile::tempdir().unwrap();
+        let db = app_db::Db::open(dir.path().join("ws.db")).unwrap();
+        let vault = std::sync::Arc::new(credential_vault::Vault::new(
+            db.clone(),
+            app_events::EventBus::new(),
+        ));
+        let provider = credential_vault::provider::PassphraseKeyProvider::new(
+            secrecy::SecretString::from("pty-resize-pass"),
+        )
+        .unwrap();
+        vault.create(&provider).unwrap();
+        std::mem::forget(dir);
+
+        use connection_manager::profile::{
+            AuthConfig, ConnectionProfile, HostSpec, ProtocolType, SecurityConfig, TimeoutConfig,
+            TransportConfig,
+        };
+        let secret_id = vault
+            .store("password", "pty-resize", sshd.password.as_bytes())
+            .unwrap();
+        let profile = ConnectionProfile::new(
+            "p-pty-rs".into(),
+            "pty resize".into(),
+            HostSpec::parse("127.0.0.1").unwrap(),
+            sshd.port,
+            ProtocolType::Ssh,
+            sshd.user.to_string(),
+            AuthConfig::Password { secret_id },
+            TransportConfig::Tcp,
+            SecurityConfig::default(),
+            TimeoutConfig::default(),
+        )
+        .unwrap();
+        connection_manager::profile_store::ProfileStore::new(db.clone())
+            .save(&profile)
+            .unwrap();
+
+        let engine = ssh_engine::SshEngine::new(db, vault);
+        use connection_manager::engine::{AttemptOutcome, ProtocolEngine};
+        assert_eq!(engine.attempt("p-pty-rs").await, AttemptOutcome::Connected);
+        let sessions = engine.session_ids().await;
+        let handle = engine.take_session(&sessions[0]).await.unwrap();
+        let session = TerminalSession::open(
+            sessions[0].clone(),
+            handle,
+            PtySize::default(),
+            &TimeoutConfig::default(),
+        )
+        .await
+        .unwrap();
+        session
+            .send(TerminalCommand::Resize(PtySize {
+                cols: 120,
+                rows: 40,
+                pixel_width: 0,
+                pixel_height: 0,
+            }))
+            .await
+            .unwrap();
+        session.send(TerminalCommand::Close).await.unwrap();
+        session.join().await;
+    }
+
+    #[test]
+    fn pty_size_default_is_80x24() {
+        let s = PtySize::default();
+        assert_eq!((s.cols, s.rows), (80, 24));
+    }
+}

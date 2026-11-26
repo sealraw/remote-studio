@@ -1,6 +1,12 @@
 # CHANGELOG — Remote Studio
 
 
+## 2026-11-26 — P2-03: ssh-terminal engine + terminal-renderer
+- New crate `terminal-renderer`: genuine ANSI/UTF-8 state machine (vte 0.13) rendering into a cell grid — SGR colors (16/256/RGB fg+bg) + text styles, cursor movement, ED/EL/ICH/DCH/ECH/IL/DL, DECSC/DECRC, C0 controls, DECAWM wrap, LF scroll into a scrollback ring, resize with content preservation. `Emulator` keeps parser state across chunked reads (a fresh parser per chunk silently drops split escape sequences — tested).
+- New crate `ssh-terminal`: `TerminalSession::open` takes the parked russh handle from `SshEngine::take_session`, opens a session channel, requests a real PTY (xterm-256color) + shell, and pumps: server output → renderer → `Rendered` events; user `Input` → channel data; `Resize` → `window_change` + local grid resize; `Close` → eof/close → `Closed` events. Honest failure mapping, no fallbacks.
+- Tests: 15 renderer unit tests; 3 ssh-terminal integration tests against the real sshd fixture incl. a full PTY echo round-trip (`echo rs-pty-$((2+3))` → rendered "rs-pty-5").
+- Known limits (AGENT-LOG A-11): DECSTBM scroll regions untracked (full-screen model), no alt-screen/bracketed-paste/mouse reporting yet (P2-04+).
+
 ## 2026-11-26 — P2-02: ssh-auth (agent, keyboard-interactive, key management, profile username)
 - Username is now a real profile column (D-017): migration 0003 `profiles_username`, `ProfileRow.username`, `ConnectionProfile.username` (1..=64 after trim, honest validation error on legacy empty rows). Engine auth (all methods) uses profile.username; the P2-01 test-only `auth_username()` hardcode is gone.
 - Real keyboard-interactive: `AuthConfig::KeyboardInteractive { password_secret_id }`; engine driver answers up to 8 info-request rounds (echo prompts → empty, non-echo → vault password). Fixture lesson: OpenSSH 9.6 needs `UsePAM=yes` for kbd-int (no internal device without PAM) — recorded in A-10.

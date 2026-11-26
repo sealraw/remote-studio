@@ -9,6 +9,8 @@ members = [
     "crates/remote-studio-core",
     "crates/settings-engine",
     "crates/ssh-engine",
+    "crates/terminal-renderer",
+    "crates/ssh-terminal",
 ]
 
 [workspace.package]
@@ -31,6 +33,7 @@ credential-vault = { path = "crates/credential-vault" }
 secrecy = "0.10.3"
 async-trait = "0.1.89"
 tracing = "0.1.44"
+vte = "0.13.1"
 
 [profile.release]
 lto = "thin"

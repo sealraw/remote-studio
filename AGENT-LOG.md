@@ -196,3 +196,20 @@ Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS
 **Honest caveats:** agent-success path (live agent holding a key authorized by the server) is not covered by CI tests — only honest-failure paths are deterministic; `public_key_data_line` renders empty comment. Android cross-compile of aws-lc-rs still pending.
 
 **Next:** P2-03 ssh-terminal engine (PTY over take_session, terminal-renderer crate).
+
+## A-11 — 2026-11-26 — P2-03: ssh-terminal engine + terminal-renderer
+
+**Scope:** PTY session engine over parked russh sessions + a real ANSI/UTF-8 state machine rendering to a cell grid. No simulated streams.
+
+**Done:**
+- New crate `terminal-renderer` (vte 0.13 `Perform` over a cell grid): SGR — 16/256-indexed and 24-bit RGB fg+bg, bold/italic/underline, resets; CSI — CUP/HVP/CUF/CUB/CUU/CUD/CNL/CPL/CHA/VPA/ED/EL/ICH/DCH/ECH/IL/DL/DECSC(s)/DECRC(u); C0 — \r, \n/\v/\f, \t (8-col stops), BS; DECAWM right-edge wrap; LF at bottom scrolls top line into a scrollback ring; `resize` preserves content and clamps the cursor. `Emulator` wraps Screen + a **persistent** `vte::Parser` — a fresh parser per chunk drops split escape sequences (proven by test).
+- New crate `ssh-terminal`: `TerminalSession::open` consumes `SshEngine::take_session` handle → `channel_open_session` → `request_pty("xterm-256color", cols/rows/pix/modes)` → `request_shell`; pump task selects channel messages vs UI commands: Data/ExtendedData → render + `Rendered` event; Eof/Close/channel-closed → `Closed` event; `Input` → `channel.data_bytes(Bytes)`, `Resize` → `window_change(cols, rows, pix_w, pix_h)` (also resizes the local grid), `Close` → `eof` + `close`. Honest errors: channel/pty/shell failures → ConnectFailed, send-after-dead → ConnectFailed "terminal session closed".
+- russh 0.65 API notes: `ChannelMsg` is exported from the crate root (not `russh::channels`/`russh::client` — those paths are private); `data_bytes(impl Into<Bytes>)` needs an explicit `bytes::Bytes`; `request_pty(want_reply, term, cols, rows, pix_w, pix_h, modes)`.
+
+**Test evidence:**
+- terminal-renderer: **15/15** unit tests (incl. split-chunk Emulator test, RGB/256 SGR, IL/DL/ICH/DCH, scrollback, resize, UTF-8 multibyte).
+- ssh-terminal: **3/3** tests vs real sshd fixture: `pty_session_renders_remote_output` (connect → take_session → PTY open → real shell output rendered → `echo rs-pty-$((2+3))` round-trip → "rs-pty-5" visible in rendered text), `resize_updates_remote_window` (window_change accepted), `pty_size_default_is_80x24`.
+
+**Honest caveats:** DECSTBM scroll regions not tracked (full-screen scroll model) — shells that only scroll within regions will render at full-screen granularity; alt-screen, bracketed paste, mouse reporting, OSC 8 hyperlinks are not implemented (P2-04+ scope). Agent-forwarding channels unaffected.
+
+**Problems found & fixed:** test expectation "worldo" was wrong (CR+overwrite leaves unwritten col blank); scroll_up wrongly moved the cursor up instead of keeping it on the bottom row; fresh-parser-per-feed loses split escape sequences → Emulator introduced.

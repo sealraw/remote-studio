@@ -66,7 +66,14 @@ Statuses: NOT STARTED / IN PROGRESS / DONE / BLOCKED. Every task lists dependenc
   - Tasks: (a) migration 0003 + ProfileRow/ConnectionProfile.username + validation (1..=64 after trim) + store round-trip tests; (b) engine: username from profile + pubkey e2e test vs SshdFixture authorized_keys; (c) agent auth path + unit-testable identity listing (skip when no agent: honest NotImplemented/Skip error, never fake success); (d) keyboard-interactive: server prompts → single password response via vault secret; e2e with sshd kbd-int enabled; (e) keys.rs generate/import/export + vault storage tests; (f) FEATURE-MATRIX rows 4/5/8 + docs sync.
   - Non-goals: agent forwarding, FIDO2/hardware keys, certificate auth, UI.
   - Acceptance: pubkey + kbd-int auth succeed against the real fixture sshd; agent path degrades honestly without a live agent; workspace gates green; commit `feat(p2-02)`.
-- P2-03 ssh-terminal engine (PTY, resize, ANSI/UTF-8 state machine `terminal-renderer` core).
+- P2-03 ssh-terminal engine (PTY, resize, ANSI/UTF-8 state machine `terminal-renderer` core). **DONE**
+  - Deps: P2-01/P2-02 (SshEngine parked sessions), D-011 fixture.
+  - Output: new crate `terminal-renderer` (vte 0.13 parser → cell grid): SGR (16/256/RGB fg+bg, bold/italic/underline/reset), CUP/CUF/CUB/CUU/CUD/CNL/CPL/CHA/VPA/ED/EL/ICH/DCH/ECH/IL/DL/DECSC/DECRC, C0 (
+ 
+ 	 BS), right-edge wrap, scroll-to-scrollback, resize with content preservation + cursor clamp, `Emulator` = persistent parser for chunked reads (bare vte Parser must be reused or split escape sequences lose state). No I/O — pure state machine.
+  - Output: new crate `ssh-terminal`: `TerminalSession::open` takes `SshEngine::take_session` handle → `channel_open_session` → `request_pty(xterm-256color)` → `request_shell`; pump task `select!`s channel msgs (Data/ExtendedData → render → Rendered event; Eof/Close → Closed event) against UI commands (Input → `channel.data_bytes`, Resize → `window_change` + local grid resize, Close → eof+close); honest ConnectFailed error mapping; 15 renderer unit tests + 3 ssh-terminal tests (PTY echo e2e `echo rs-pty-$((2+3))` → rendered "rs-pty-5" through the real sshd, resize window_change e2e, PtySize default) — all against the real fixture.
+  - Non-goals: DECSTBM scroll regions (full-screen model; logged), alt-screen/buffer swap, bracketed paste, mouse reporting, UI surface (P2-04).
+  - Acceptance: renderer unit tests green; PTY e2e vs real sshd green; gates clean; commit `feat(p2-03)`.
 - P2-04 UI: terminal screen over bridge, session tabs.
 - P2-05 known-hosts store + TOFU security flow.
 

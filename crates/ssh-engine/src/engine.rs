@@ -100,6 +100,12 @@ impl SshEngine {
         self.sessions.lock().await.len()
     }
 
+    /// Ids of currently parked sessions (P2-03 terminal handoff needs the
+    /// id `attempt()` generated; it is not returned to the caller today).
+    pub async fn session_ids(&self) -> Vec<String> {
+        self.sessions.lock().await.keys().cloned().collect()
+    }
+
     fn client_config(timeouts: &connection_manager::profile::TimeoutConfig) -> Arc<client::Config> {
         client::Config {
             inactivity_timeout: Some(
