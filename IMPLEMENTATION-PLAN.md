@@ -41,7 +41,7 @@ Statuses: NOT STARTED / IN PROGRESS / DONE / BLOCKED. Every task lists dependenc
 - Deps: P1-01, P1-02, P1-03.
 - Output: `crates/connection-manager` — ConnectionProfile model (typed, validated), ProtocolType, TransportConfig, lifecycle state machine (Disconnected→Connecting→Authenticating→Connected→Reconnecting→Closed), session registry with limits, health/checks, stats plumbing via app-events.
 - Acceptance: state-machine transition tests (including illegal transitions rejected), profile validation tests, registry concurrency tests pass; protocol engines registered via `ProtocolEngine` trait (no engine yet — trait exercised with a loopback test transport).
-- Status: NOT STARTED
+- Status: DONE (33 connection-manager tests incl. illegal-transition rejection, registry concurrency/limits, manager end-to-end over file-backed DB; loopback test transport does a real duplex byte round-trip; 101 workspace green)
 
 ### P1-05 Android application shell + JNI bridge
 - Deps: P1-01 (bridge needs cdylib), P1-02…P1-04 for real bindings where available.

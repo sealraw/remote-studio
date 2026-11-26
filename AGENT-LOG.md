@@ -104,3 +104,21 @@ Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS
 **Gates:** fmt clean; clippy `-D warnings` clean; `cargo test --workspace` → **68 passed / 0 failed** (app-errors 3, app-events 7, app-db 16, settings-engine 19, credential-vault 23).
 
 **Problems:** none open. **Remaining:** P1-04, P1-05, P1-06.
+
+## A-06 — 2026-11-26 — P1-04: connection-manager
+
+**Scope:** `crates/connection-manager` — profile model+validation, lifecycle state machine, reconnect policy, session registry, engine dispatch, ConnectionManager orchestration, profile store persistence; 3 new ErrorCode variants (SessionLimit, IllegalTransition, SettingsInvalid) in app-errors.
+
+**Test evidence (33 tests, all green):**
+- Profiles: HostSpec (IPv4 octet-strict, leading-zero + `256.x` malformed-quad rejection — DNS fall-through bug caught by test and fixed; IPv6 normalize; RFC 1123 DNS), name/port/timeout/secret-id bounds, strict-policy pin requirement, WebSocket path check, DB-JSON round-trip via ProfileStore (row re-validated on read).
+- Lifecycle: happy path, failure paths, illegal transitions (Closed+Connect, Connected+Connect → `IllegalTransition`), auto-reconnect routing (ConnectionLost → Reconnecting iff enabled), user disconnect wins.
+- Policy: backoff sequence 1s→2s→…→30s cap, budget enforcement, deterministic ±jitter bounds, validation ranges.
+- Registry: duplicate registration rejected, SessionLimit enforcement, stale detection, EventBus Started/StatusChanged/Ended delivered (numeric wire session_id deferred to P2, payload 0 documented in code).
+- Engine: unknown protocol → honest NotImplemented (no fallback); replace-by-tag; LoopbackEngine real duplex byte round-trip (echo-doubled handshake verified byte-exact over tokio::io::duplex).
+- Manager end-to-end (`#[tokio::test]`, file-backed DB): connect succeeds (real LoopbackEngine handshake, session registered, disconnect cleans up); engine failure maps verbatim code + failed session removed from registry; unknown profile → NotFound.
+
+**Gates:** fmt clean; clippy `-D warnings` clean; `cargo test --workspace` → **101 passed / 0 failed** (app-errors 3, app-events 7, app-db 16, settings-engine 19, credential-vault 23, connection-manager 33).
+
+**Notes:** getrandom 0.4.3 direct dep in connection-manager (vault's fill_random is pub(crate)); `LoopbackEngine` is a test transport exercising the engine trait, not a stand-in for real protocols.
+
+**Problems:** none open. **Remaining:** P1-05, P1-06.

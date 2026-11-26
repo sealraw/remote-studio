@@ -42,8 +42,8 @@ Rule: VERIFIED requires runtime evidence recorded in AGENT-LOG; TESTED requires 
 | 35 | Credential vault (AES-256-GCM envelope) | DONE | credential-vault 0.1; 23 tests (tamper, swap-attack, plaintext scan, re-wrap) |
 | 36 | Android Keystore integration | BLOCKED | Provider boundary DONE (honest NotImplemented); on-device verification needs device |
 | 37 | Master password / biometric unlock | PARTIAL | Passphrase unlock DONE (Argon2id); biometric needs device verification |
-| 38 | Unified connection manager (lifecycle, reconnection, health) | PLANNED | Phase 1 (P1-04) |
-| 39 | Session manager (registry, limits, cleanup) | PLANNED | Phase 1 (P1-04) |
+| 38 | Unified connection manager (lifecycle, reconnection, health) | DONE | connection-manager 0.1; state machine, policy backoff+jitter, engine dispatch; 33 tests (crate total) |
+| 39 | Session manager (registry, limits, cleanup) | DONE | SessionRegistry: limits (`SessionLimit`), stale detection, EventBus lifecycle events; manager end-to-end tests |
 | 40 | Event system (typed, bounded, observable) | DONE | app-events 0.1; 7 bus tests |
 | 41 | SQLite database + migrations | DONE | app-db 0.1; embedded forward-only migrations, repos; 16 tests |
 | 42 | Server monitoring (real metrics via SSH) | PLANNED | Phase 7 |

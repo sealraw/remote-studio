@@ -42,6 +42,12 @@ pub enum ErrorCode {
     ProtocolViolation,
     /// Local database error.
     Database,
+    /// Session concurrency limit reached.
+    SessionLimit,
+    /// Illegal connection-lifecycle transition attempted.
+    IllegalTransition,
+    /// Settings value failed validation.
+    SettingsInvalid,
     /// Resource limit reached (sessions, queue capacity, …).
     ResourceLimit,
     /// Feature requested but not implemented (honest unsupported signal).

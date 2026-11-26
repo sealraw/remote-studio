@@ -28,6 +28,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | app-db 0.1 (P1-02) | 16 tests: migrations+rollback, FK enforcement, cascade, repos |
 | settings-engine 0.1 (P1-02) | 19 tests: precedence, scope permission, validation, events, restart persistence |
 | credential-vault 0.1 (P1-03) | 23 tests: round-trip, tamper×3, swap-attack AAD, raw-DB plaintext scan, re-wrap, zeroize probe |
+| connection-manager 0.1 (P1-04) | 33 tests: profiles (HostSpec/DNS/IPv4), lifecycle incl. illegal-transition rejection, policy backoff+jitter, registry limits/concurrency, engine dispatch, store round-trip, manager end-to-end over file-backed DB |
 
 ## In-progress modules
 None.
@@ -40,10 +41,10 @@ None.
 | Real VNC server tests | No VNC server available locally | A minimal **real** RFB test server will be implemented as a test fixture (serving a genuine framebuffer) when Phase 4 starts — it is a protocol peer, not a mock of our client code. |
 
 ## Failed tests
-None (68/68 passing after P1-03).
+None (101/101 passing after P1-04).
 
 ## Known defects
 None known.
 
 ## Next milestone
-M3 — P1-04 connection-manager (profiles, lifecycle state machine, session registry), then P1-05 android shell + JNI bridge.
+M4 — P1-05 android application shell + JNI bridge (`apps/android`, `remote-studio-core` cdylib), then P1-06 Phase-1 close-out.
