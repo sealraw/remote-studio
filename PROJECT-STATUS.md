@@ -6,8 +6,8 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 
 | Phase | Status |
 |---|---|
-| 0 — Discovery & Architecture | IN PROGRESS (control files + architecture docs written; feasibility evidence captured) |
-| 1 — Foundation | NOT STARTED → begins immediately after Phase 0 commit |
+| 0 — Discovery & Architecture | DONE (control files + full docs tree, evidence in AGENT-LOG A-01…A-03) |
+| 1 — Foundation | IN PROGRESS (P1-01 DONE, P1-02 DONE; P1-03…P1-06 next) |
 | 2 — SSH | PLANNED |
 | 3 — SFTP | PLANNED |
 | 4 — VNC | PLANNED |
@@ -18,14 +18,18 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | 9 — Optimization | PLANNED |
 | 10 — Release | PLANNED |
 
-## Current milestone
-**M1 — Phase 0 close-out + workspace foundation (app-errors, app-events).**
+**Current milestone: M2 — Phase 1 foundation.** Next: P1-03 credential-vault → P1-04 connection-manager → P1-05 android shell + bridge → P1-06 close-out.
 
 ## Completed modules
-None yet (repository initialized; docs created).
+| Module | Evidence |
+|---|---|
+| app-errors 0.1 (P1-01) | commit f56de06; 3 tests |
+| app-events 0.1 (P1-01) | commit f56de06; 7 tests (bus, lag, filter) |
+| app-db 0.1 (P1-02) | 16 tests: migrations+rollback, FK enforcement, cascade, repos |
+| settings-engine 0.1 (P1-02) | 19 tests: precedence, scope permission, validation, events, restart persistence |
 
 ## In-progress modules
-- Project documentation (Phase 0 deliverables).
+None.
 
 ## Blocked modules
 | Item | Blocker | Workaround / status |
@@ -35,10 +39,10 @@ None yet (repository initialized; docs created).
 | Real VNC server tests | No VNC server available locally | A minimal **real** RFB test server will be implemented as a test fixture (serving a genuine framebuffer) when Phase 4 starts — it is a protocol peer, not a mock of our client code. |
 
 ## Failed tests
-None (no tests executed yet — none written yet).
+None (45/45 passing after P1-02; failures during development were fixed and re-run — see AGENT-LOG A-04).
 
 ## Known defects
 None known.
 
 ## Next milestone
-M2 — settings-engine + app-db (SQLite, migrations, precedence), then credential-vault.
+M3 — P1-03 credential-vault (AES-256-GCM + Argon2id, KeyProvider trait), then P1-04 connection-manager.

@@ -57,3 +57,24 @@ Resolution dry-runs (`cargo add --dry-run`) executed for every selected crate �
 Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS.md, CHANGELOG.md, AGENT-LOG.md (this file), docs tree per directive §4 (00-overview … 09-release), seeded with real decisions only.
 
 **Problems:** none. **Remaining:** Phase 1 implementation (P1-01…P1-06).
+
+---
+
+## A-04 — 2026-11-26 — P1-02: app-db + settings-engine
+
+**Built:**
+- `crates/app-db`: `Db` (WAL, FK ON, integrity_check on open, mutex single-connection per D-003); embedded forward-only migrations (`include_str!` from `migrations/`), transactional per migration with rollback-proof test (failed v2 leaves version at 1 and rolls back DDL); repos: `SettingsRepo` (global/protocol/server), `ProfilesRepo`, `KnownHostsRepo`, `HistoryRepo`.
+- `crates/settings-engine`: `SettingDef` (8 value types, range/enum validators, allowed scopes, `ApplicationPoint`), `Registry` (rejects duplicates + invalid shapes), `SettingsEngine` (precedence server > protocol > global; scope-permission enforcement; write validation; type-drift fail-closed read; `SettingsEvent::Changed`/`Reset` via EventBus; file-backed persistence proven across engine restart).
+
+**Schema fixes during work (real bugs):**
+- `server_settings.updated_at` column missing from baseline v1 → INSERT failed; added to 0001 (pre-release schema, no shipped DBs exist).
+- v2 previously re-added `app_settings.category` via ALTER while baseline gained it → v2 reduced to `backup_jobs` only (category lives in v1 baseline).
+- `app_settings.category` is NOT NULL → engine derives category from setting id's first segment on global writes; tests updated accordingly.
+
+**Evidence (real runs):**
+- `cargo test -p app-db` → 16 passed / 0 failed (incl. FK enforcement, migration rollback, cascade, protocol-map roundtrip, category column).
+- `cargo test -p settings-engine` → 19 passed / 0 failed (incl. full precedence chain 30→45→60, scope-permission rejection, out-of-range rejection + no-persist, unknown-id NotFound, Changed-event delivery, type-drift fail-closed, restart persistence on tempdir DB).
+- `cargo fmt --all --check` → clean. `cargo clippy --workspace --all-targets -- -D warnings` → clean (fixed: unused `OptionalExtension` import, unused-result `upsert` in test, redundant closure).
+- `cargo test --workspace` → 45 passed / 0 failed across 8 suites.
+
+**Problems:** none open. **Remaining:** P1-03 vault, P1-04 connection-manager, P1-05 android shell+bridge, P1-06 close-out.

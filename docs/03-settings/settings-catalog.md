@@ -1,6 +1,8 @@
 # Settings Catalog — initial registry (P1-02 seeds; grows per phase)
 
+
 Only settings with a real application hook are listed (rule: no decorative settings). Status column reflects implementation.
+Implemented in `settings-engine` test registry so far: `terminal.font.size` (Int 8..48, global+server, Immediate), `general.theme` (Enum, global, Immediate), `ssh.keepalive_interval_s` (Int 0..3600, all scopes, NewConnection). Full catalog lands with its consumers (P1-04+); every added definition must carry a real application hook and a test.
 
 | Id | Type | Default | Scope tiers | Applies to | Status |
 |---|---|---|---|---|---|

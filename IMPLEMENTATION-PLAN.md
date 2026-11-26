@@ -23,13 +23,13 @@ Statuses: NOT STARTED / IN PROGRESS / DONE / BLOCKED. Every task lists dependenc
 - Deps: P0-03, P0-04.
 - Output: workspace with `crates/app-errors` (thiserror-based error taxonomy) and `crates/app-events` (typed event bus: broadcast channels, bounded queues, subscription filtering).
 - Acceptance: `cargo build` + `cargo clippy -- -D warnings` + `cargo fmt --check` clean; unit tests for event bus (ordering, backpressure policy, lagged-receiver behavior) pass.
-- Status: NOT STARTED
+- Status: DONE (commit f56de06; bus tests 7 pass)
 
 ### P1-02 app-db + settings-engine
 - Deps: P1-01.
 - Output: `crates/app-db` (rusqlite bundled, migrations framework, integrity check, transactional updates), `crates/settings-engine` (setting definitions with id/type/default/validator/scope, three-scope precedence: server override > protocol profile > global, observable changes).
 - Acceptance: migration test v1→v2 on representative schema; precedence tests; persistence round-trip tests; all green.
-- Status: NOT STARTED
+- Status: DONE (45 workspace tests green: 16 app-db, 19 settings-engine; fmt+clippy clean)
 
 ### P1-03 credential-vault
 - Deps: P1-02.

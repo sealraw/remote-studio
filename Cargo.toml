@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "crates/app-errors",
     "crates/app-events",
+    "crates/app-db",
+    "crates/settings-engine",
 ]
 
 [workspace.package]
@@ -13,6 +15,8 @@ license = "Apache-2.0"
 [workspace.dependencies]
 thiserror = "2.0.21"
 app-errors = { path = "crates/app-errors" }
+app-events = { path = "crates/app-events" }
+app-db = { path = "crates/app-db" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tokio = "1.54.1"

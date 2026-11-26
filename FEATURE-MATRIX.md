@@ -37,15 +37,15 @@ Rule: VERIFIED requires runtime evidence recorded in AGENT-LOG; TESTED requires 
 | 30 | Mosh | DEFERRED | Post-core protocols; evaluated at Phase 6 entry |
 | 31 | Telnet | DEFERRED | Phase 6 |
 | 32 | Serial console | DEFERRED | Requires USB host plumbing; Phase 6 decision |
-| 33 | Settings Center (3-scope precedence) | PLANNED | Phase 1 engine, Phase 8 full catalog UX |
+| 33 | Settings Center (3-scope precedence) | PARTIAL | Engine DONE (settings-engine 0.1, 19 tests: precedence/validation/events); UI Phase 8 |
 | 34 | Settings search / favorites / reset | PLANNED | Phase 8 |
 | 35 | Credential vault (AES-256-GCM envelope) | PLANNED | Phase 1 (D-009) |
 | 36 | Android Keystore integration | BLOCKED | Provider boundary Phase 1; on-device verification needs device |
 | 37 | Master password / biometric unlock | PLANNED | Biometric needs device verification; engine Phase 1 |
 | 38 | Unified connection manager (lifecycle, reconnection, health) | PLANNED | Phase 1 (P1-04) |
 | 39 | Session manager (registry, limits, cleanup) | PLANNED | Phase 1 (P1-04) |
-| 40 | Event system (typed, bounded, observable) | PLANNED | Phase 1 (P1-01) |
-| 41 | SQLite database + migrations | PLANNED | Phase 1 (P1-02) |
+| 40 | Event system (typed, bounded, observable) | DONE | app-events 0.1; 7 bus tests |
+| 41 | SQLite database + migrations | DONE | app-db 0.1; embedded forward-only migrations, repos; 16 tests |
 | 42 | Server monitoring (real metrics via SSH) | PLANNED | Phase 7 |
 | 43 | Process management | PLANNED | Phase 7 |
 | 44 | Network tools (ping/dns/port/traceroute/TLS inspect) | PLANNED | Phase 6 |

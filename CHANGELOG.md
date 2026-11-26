@@ -1,5 +1,11 @@
 # CHANGELOG — Remote Studio
 
+## 2026-11-26 — P1-02: app-db storage + settings engine
+- `app-db`: SQLite layer (rusqlite 0.43 bundled) — WAL, FK ON, integrity check on open, single-connection mutex (D-003). Forward-only embedded migrations v1 (11 tables) + v2 (backup_jobs); transactional per-migration with rollback proof test.
+- Repositories: settings (global/protocol/server with FK cascade + NOT NULL category), profiles (CRUD, touch, cascade), known_hosts (TOFU record/confirm/remove, multi-key coexistence), session history (start/finish/recent/prune).
+- `settings-engine`: definitions registry (8 value types, ranges, enum variants, scopes) rejecting duplicates and invalid shapes; precedence server > protocol > global; scope-permission enforcement; write validation + type-drift fail-closed reads; `SettingsEvent::Changed`/`Reset` emission; engine persistence across restart proven over file-backed DB.
+- Gates: fmt clean, clippy `-D warnings` clean, 45 tests passing (16 app-db, 19 settings-engine).
+
 ## 2026-11-26 — Phase 0: discovery, architecture, control files
 - Repository initialized (root commit).
 - Environment inspected: Rust 1.99, NDK 27.2.12479018, android-36, cargo-ndk, targets aarch64/x86_64-android, OpenJDK 21, gradle 8.14.3 cached, openssh-server 9.6p1 available.
