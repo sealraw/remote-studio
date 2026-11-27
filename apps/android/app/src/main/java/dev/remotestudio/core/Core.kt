@@ -64,6 +64,16 @@ object Core {
     external fun vncClose(sessionId: String)
     external fun vncSessions(): String?
 
+    // RDP viewer surface (P5-03)
+    external fun rdpConnect(profileId: String): String?
+    external fun rdpFrame(sessionId: String): ByteArray?
+    external fun rdpSize(sessionId: String): String?
+    external fun rdpPointer(sessionId: String, buttonMask: Int, x: Int, y: Int)
+    external fun rdpKey(sessionId: String, keycode: Int, down: Boolean)
+    external fun rdpCut(sessionId: String, text: String)
+    external fun rdpClose(sessionId: String)
+    external fun rdpSessions(): String?
+
     /** Initializes the core runtime against the app-private data dir. */
     fun init(dataDir: String) {
         val handle = nativeInit(dataDir)

@@ -33,4 +33,7 @@ pub use config::{ConnectorConfig, DesktopSize};
 pub use error::map_connector_error;
 pub use negotiation::{parse_confirm, requested_protocols, NegoOutcome};
 pub use session::{connect as rdp_connect, RdpConnected};
+/// Framed TLS session stream (`P5-03` service holds it between pumps).
+pub type TlsFramed =
+    ironrdp_tokio::TokioFramed<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>;
 pub use tls::{tls_upgrade, TlsPolicy};

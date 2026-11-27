@@ -69,6 +69,7 @@ private sealed interface Screen {
     data object KnownHosts : Screen
     data class Terminal(val sessionId: String) : Screen
     data class Vnc(val profileId: String) : Screen
+    data class Rdp(val profileId: String) : Screen
 }
 
 @Composable
@@ -92,6 +93,7 @@ private fun AppRoot() {
             is Screen.Profiles -> ProfilesScreen(
                 onOpen = { sid -> screen = Screen.Terminal(sid) },
                 onOpenVnc = { pid -> screen = Screen.Vnc(pid) },
+                onOpenRdp = { pid -> screen = Screen.Rdp(pid) },
                 onKnownHosts = { screen = Screen.KnownHosts },
                 onBack = { screen = Screen.Home },
             )
@@ -101,6 +103,10 @@ private fun AppRoot() {
                 onClose = { screen = Screen.Home },
             )
             is Screen.Vnc -> VncScreen(
+                profileId = s.profileId,
+                onClose = { screen = Screen.Home },
+            )
+            is Screen.Rdp -> RdpScreen(
                 profileId = s.profileId,
                 onClose = { screen = Screen.Home },
             )
@@ -172,6 +178,7 @@ private fun HomeScreen(onProfiles: () -> Unit, onTerminal: (String) -> Unit, ref
 private fun ProfilesScreen(
     onOpen: (String) -> Unit,
     onOpenVnc: (String) -> Unit,
+    onOpenRdp: (String) -> Unit,
     onKnownHosts: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -204,6 +211,10 @@ private fun ProfilesScreen(
             OutlinedButton(onClick = {
                 if (p.protocol == "vnc") {
                     onOpenVnc(p.id)
+                    return@OutlinedButton
+                }
+                if (p.protocol == "rdp") {
+                    onOpenRdp(p.id)
                     return@OutlinedButton
                 }
                 runCatching { Core.terminalConnect(p.id) }
@@ -487,6 +498,84 @@ private fun VncScreen(profileId: String, onClose: () -> Unit) {
         )
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf("Esc", "Tab", "Enter", "Home", "End", "PageUp", "PageDown", "Left", "Up", "Down", "Right").forEach { k ->
+                OutlinedButton(onClick = { v.tapKey(k) }, contentPadding = PaddingValues(4.dp)) {
+                    Text(k, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+        Text("frames tick $tick", style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+/**
+ * RDP viewer screen (P5-03): pulls real composited snapshots from the core
+ * at ~10 fps on IO, decodes to Bitmap, renders in an Image; direct-mode
+ * pointer input (absolute tap) + key row through the Android keycode table.
+ */
+@Composable
+private fun RdpScreen(profileId: String, onClose: () -> Unit) {
+    var viewer by remember { mutableStateOf<dev.remotestudio.core.RdpViewer?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var tick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            try {
+                val v = dev.remotestudio.core.RdpViewer(Core)
+                v.connect(profileId)
+                viewer = v
+            } catch (e: Exception) {
+                error = e.message ?: "rdp connect failed"
+            }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { viewer?.close() }
+    }
+    // Frame pump: real snapshot pull per tick.
+    LaunchedEffect(viewer) {
+        while (viewer != null) {
+            withContext(Dispatchers.IO) {
+                if (viewer?.renderFrame() != true) {
+                    // No frame yet (server idle): keep polling.
+                }
+            }
+            tick++
+            kotlinx.coroutines.delay(100)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("RDP $profileId", style = MaterialTheme.typography.titleMedium)
+            OutlinedButton(onClick = onClose) { Text("Close") }
+        }
+        error?.let {
+            Text(it, color = MaterialTheme.colorScheme.error)
+            return@Column
+        }
+        val v = viewer
+        if (v == null) {
+            Text("connecting…")
+            return@Column
+        }
+        val placeholder = remember {
+            android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+        }
+        androidx.compose.foundation.Image(
+            bitmap = v.bitmap?.asImageBitmap() ?: placeholder,
+            contentDescription = "RDP framebuffer",
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        v.directTap(offset.x, offset.y)
+                    }
+                },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf("Esc", "Tab", "Return", "Home", "End", "PageUp", "PageDown", "Left", "Up", "Down", "Right").forEach { k ->
                 OutlinedButton(onClick = { v.tapKey(k) }, contentPadding = PaddingValues(4.dp)) {
                     Text(k, style = MaterialTheme.typography.labelSmall)
                 }

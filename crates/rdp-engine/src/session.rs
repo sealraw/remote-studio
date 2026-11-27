@@ -71,13 +71,16 @@ pub async fn connect(
 
     // 2. TLS upgrade under the profile policy (TOFU/pin — the verifier
     //    enforces it during the handshake itself).
-    let tcp = framed.into_inner_no_leftover();
+    // The X.224 confirm read can over-read into TLS bytes (server pipelining
+    // in the wild); carry the leftover into the TLS framing instead of
+    // asserting it empty (debug_assert in into_inner_no_leftover).
+    let (tcp, leftover) = framed.into_inner();
     let upgraded = tls_upgrade(tcp, server_name, policy, tofu).await?;
 
     // 3. Continue the connector state machine over TLS.
     let upgraded_marker = mark_as_upgraded(should_upgrade, &mut connector);
     let mut tls_framed: TokioFramed<tokio_rustls::client::TlsStream<TcpStream>> =
-        TokioFramed::new(upgraded.stream);
+        TokioFramed::new_with_leftover(upgraded.stream, leftover);
     let mut net = NoKdcNetworkClient;
     let sn = ironrdp_connector::ServerName::from(server_name.to_owned());
     let outcome = connect_finalize(

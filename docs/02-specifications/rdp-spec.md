@@ -2,6 +2,8 @@
 
 Status: Gate PASSED (D-027, 2026-11-27) — ironrdp-tokio 0.12 + ironrdp 0.17 compile clean for aarch64-linux-android (release, linker64 interpreter). Library: IronRDP 0.17 / ironrdp-tokio 0.12 (D-005). Full integration evidence still requires a real Windows host (external blocker); capability matrix stays Unverified until then.
 
+Status P5-03 (2026-11-27): bridge + viewer DONE — `RdpService` dispatch over the connection manager (engine registry entry, dedicated 2-worker runtime, D-019/D-029 parity), 8 JNI exports (rdpConnect/Frame/Size/Pointer/Key/Cut/Close/Sessions) verified in the APK (`nm` 44 `Core_` symbols, 8 `Core_rdp`), Kotlin `RdpViewer` + `RdpScreen` route (Profiles → rdp profile opens the viewer; Android keycode→XT table D-030; text through the Unicode path). TOFU trust flow recorded UNCONFIRMED on first sighting (`rdp-tls-spki` row in known_hosts; explicit confirm via the KnownHosts UI, then reconnect). TLS handshake + TOFU rejection proven against a real rustls TLS endpoint (test `rdp_service_tofu_first_sighting_records_unconfirmed_row`); full RDP session evidence still requires a real Windows host (blocker stands).
+
 ## Core pipeline (to implement/verify)
 - X.224 connection negotiation (requested protocols: TLS | CredSSP/NLA per profile+settings; never silently downgrade).
 - TLS security (rustls; server cert validation with explicit trust UI, pinning option).

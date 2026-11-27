@@ -22,6 +22,7 @@ pub struct Runtime {
     manager: ConnectionManager,
     engine: Arc<ssh_engine::SshEngine>,
     vnc_service: Arc<crate::vnc::VncService>,
+    rdp_service: Arc<crate::rdp::RdpService>,
 }
 
 impl Runtime {
@@ -51,6 +52,13 @@ impl Runtime {
             service: vnc_service.clone(),
         }));
         crate::vnc::set_shared_service(vnc_service.clone());
+        // RDP engine (P5-03): same wiring as VNC — service owns a runtime,
+        // engine dispatches rdp profiles, shared static is bridge-only.
+        let rdp_service = Arc::new(crate::rdp::RdpService::new());
+        engines.register(Arc::new(crate::rdp::RdpEngine {
+            service: rdp_service.clone(),
+        }));
+        crate::rdp::set_shared_rdp_service(rdp_service.clone());
         let registry = connection_manager::SessionRegistry::new(bus.clone(), 0);
         let manager = ConnectionManager::new(
             db.clone(),
@@ -70,6 +78,7 @@ impl Runtime {
             manager,
             engine: ssh_engine_handle,
             vnc_service,
+            rdp_service,
         })
     }
 
@@ -93,6 +102,12 @@ impl Runtime {
     /// with `shared_service()` without the process-static race).
     pub fn vnc_service(&self) -> Arc<crate::vnc::VncService> {
         self.vnc_service.clone()
+    }
+
+    /// This runtime's RDP service (D-029 parity: tests use this, not the
+    /// process-static `shared_rdp_service()`).
+    pub fn rdp_service(&self) -> Arc<crate::rdp::RdpService> {
+        self.rdp_service.clone()
     }
 
     /// Arc-cloned vault (for engines that need owned handles).

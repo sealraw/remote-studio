@@ -11,7 +11,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | 2 — SSH | **DONE** (P2-01…P2-06) |
 | 3 — SFTP | **DONE** (P3-01…P3-05) |
 | 4 — VNC | **DONE** (P4-01…P4-05) |
-| 5 — RDP | IN PROGRESS (P5-01 engine DONE; P5-02 compositor+input DONE; P5-03 planned) |
+| 5 — RDP | IN PROGRESS (P5-01 engine DONE; P5-02 compositor+input DONE; P5-03 bridge+viewer DONE; real-host evidence blocked on Windows host) |
 | 6 — Network tools | PLANNED |
 | 7 — Monitoring & Automation | PLANNED |
 | 8 — Advanced Settings | PLANNED |
@@ -63,6 +63,8 @@ None known. (P1-05 found+fixed the vault salt-persistence bug, D-015.)
 ## Next milestone
 M12 — P5-02 framebuffer + input **DONE**: `SessionStage` (ActiveStage+DecodedImage wrapper) fast/slow-path compositor + real `ironrdp_input::Database` input + Android-keycode→XT table + Unicode IME path; 19 compositor tests pixel-exact (24/32/16 bpp, RLE, RDP6 planar), recovery-request paths, wire batches; workspace 287 passed (A-24).
 
-M13 — P5-03 bridge + Kotlin RdpViewer **NEXT**: `RdpService` (Runtime-owned getter pattern D-029), 8 JNI exports rdpConnect/Frame/Size/Pointer/Key/Cut/Close/Sessions (P4-05 shape), `TofuStore` impl over KnownHostsRepo (key_type rdp-tls-spki), Kotlin RdpViewer reusing VncViewer shell, NDK rebuild (36→44 `Core_` exports), capability matrix (Unverified without Windows host — recorded blocker).
+M13 — P5-03 bridge + Kotlin RdpViewer **DONE**: `RdpService` dispatch (engine registry, D-019/D-029), `RdpTofuStore` over known_hosts (rdp-tls-spki, unconfirmed first sighting + explicit-confirm reconnect, D-031), 8 JNI exports rdpConnect/Frame/Size/Pointer/Key/Cut/Close/Sessions (APK nm 44 `Core_`, 8 `Core_rdp`), Kotlin `RdpViewer` + `RdpScreen` route (Android keycodes D-030, Unicode text path); host tests 3/3 (dispatch honesty, TOFU end-to-end vs real rustls TLS server, unmapped keycodes) (A-25).
+
+M14 — Phase 5 close-out **NEXT**: real Windows host integration evidence remains the recorded blocker (capability matrix Unverified); remaining scope: cliprdr text where IronRDP behavior is verified, Phase 6 (network tools) planning per IMPLEMENTATION-PLAN.
 
 M11 — P4-05 bridge + Kotlin viewer **DONE**: `VncEngine` ProtocolEngine dispatch + `VncService` singleton (D-026); 8 JNI exports vncConnect/Frame/Size/Pointer/Key/Cut/Close/Sessions; Kotlin `VncViewer` (Bitmap RGBA render, pinch/pan/tap/trackpad, keysym table) + `VncScreen` route; 2 vnc_service tests; workspace 256 passed (A-22).

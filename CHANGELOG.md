@@ -1,5 +1,12 @@
 # CHANGELOG — Remote Studio
 
+## 2026-11-27 — Phase 5 P5-03: RDP bridge + Kotlin viewer
+- `RdpService` in remote-studio-core: engine-registry dispatch ("rdp"), dedicated 2-worker runtime (D-019), Runtime-owned getter (D-029 parity); per-session pump (`read_pdu` → compositor → responses written via `ironrdp_async::FramedWrite`), pointer/key/Unicode input, verbatim `last_attempt_error` on failed attempts.
+- TOFU over known_hosts: `RdpTofuStore` (key_type `rdp-tls-spki`) records the first sighting UNCONFIRMED by parsing the fingerprint from the verbatim `trust-pending:` rejection; UI confirm + reconnect is the accept mechanism (SSH parity); lookup is port-agnostic; Strict+pin → pinned policy.
+- ironrdp-async leftover fix: X.224 confirm over-reads into TLS bytes on server pipelining — `session.rs` carries the leftover into `TokioFramed::new_with_leftover` (replaces `into_inner_no_leftover`).
+- Bridge: 8 JNI exports `rdpConnect/Frame/Size/Pointer/Key/Cut/Close/Sessions`; Kotlin `Core` externs + `RdpViewer` (Android keycode table, Unicode text path) + `RdpScreen` route (rdp profiles open the viewer).
+- APK: 44 `Core_` JNI symbols (8 `Core_rdp`); host tests prove dispatch honesty + TOFU first-sighting against a real rustls TLS endpoint; real-session evidence still requires a Windows host (recorded blocker).
+
 ## 2026-11-27 — Phase 5 P5-02: compositor + input mapping
 - `SessionStage` in rdp-engine: thin wrapper over IronRDP `ActiveStage + DecodedImage` (single framebuffer source of truth), built by-value from `ConnectionResult`; fast-path/slow-path frame processing, input ops through the real `ironrdp_input::Database`, software-pointer repaint, typed error mapping (protocol violation vs connect failure, `rdp: `-prefixed verbatim), bitmap-recovery-request surfaced.
 - Input: explicit Android-keycode→XT-scancode table (NDK keycodes.h verified; letters NOT XT-contiguous; 0xE000 extended forms; honest None for unmapped) + `operations_for_key` and Unicode (UTF-16) text path for IME.

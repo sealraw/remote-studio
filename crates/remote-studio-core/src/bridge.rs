@@ -1021,3 +1021,285 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_vncSessions<'local>(
         &serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into()),
     )
 }
+
+// ---------------------------------------------------------------------------
+// P5-03 additions: RDP bridge — rdpConnect/rdpFrame/rdpSize/rdpPointer/
+// rdpKey/rdpCut/rdpClose/rdpSessions on the dedicated rdp.rs runtime
+// (D-019 pattern, D-029 parity with the VNC static).
+// ---------------------------------------------------------------------------
+
+fn rdp_service() -> app_errors::AppResult<Arc<crate::rdp::RdpService>> {
+    crate::rdp::shared_rdp_service()
+}
+
+/// `rdpConnect(profileId): String` — real connect (TCP dial + X.224 nego +
+/// TLS TOFU + IronRDP handshake), returns the session id.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_rdpConnect<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    profile_id: JString,
+) -> JString<'local> {
+    let pid = match env.get_string(&profile_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "rdpConnect: bad profile id");
+            return null_jstring();
+        }
+    };
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let svc = match rdp_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    match svc.connect(&rt, &pid) {
+        Ok(sid) => jstring_from(env, &sid),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `rdpFrame(sessionId): byte[]` — composited desktop snapshot (RGBA,
+/// 4 bytes per pixel, row-major); dimensions via `rdpSize`.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_rdpFrame<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    session_id: JString,
+) -> jni::objects::JByteArray<'local> {
+    let sid = match env.get_string(&session_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "rdpFrame: bad session id");
+            return unsafe { JByteArray::from_raw(std::ptr::null_mut() as jni::sys::jbyteArray) };
+        }
+    };
+
+    let svc = match rdp_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return unsafe { JByteArray::from_raw(std::ptr::null_mut() as jni::sys::jbyteArray) };
+        }
+    };
+    match svc.frame(&sid) {
+        Ok((fb, _w, _h)) => match env.new_byte_array(fb.len() as i32) {
+            Ok(arr) => {
+                let bytes: Vec<jbyte> = fb.iter().map(|&b| b as i8).collect();
+                if env.set_byte_array_region(&arr, 0, &bytes).is_err() {
+                    throw(env, "rdpFrame: copy failed");
+                    return unsafe {
+                        JByteArray::from_raw(std::ptr::null_mut() as jni::sys::jbyteArray)
+                    };
+                }
+                arr
+            }
+            Err(_) => {
+                throw(env, "rdpFrame: alloc failed");
+                unsafe { JByteArray::from_raw(std::ptr::null_mut() as jni::sys::jbyteArray) }
+            }
+        },
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            unsafe { JByteArray::from_raw(std::ptr::null_mut() as jni::sys::jbyteArray) }
+        }
+    }
+}
+
+/// `rdpSize(sessionId): String` — JSON `{"w":..,"h":..}` current dimensions.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_rdpSize<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    session_id: JString,
+) -> JString<'local> {
+    let sid = match env.get_string(&session_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "rdpSize: bad session id");
+            return null_jstring();
+        }
+    };
+    let svc = match rdp_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    match svc.size(&sid) {
+        Ok((w, h)) => jstring_from(env, &format!("{{\"w\":{w},\"h\":{h}}}")),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `rdpPointer(sessionId, buttonMask, x, y): void` — absolute pointer event
+/// (mask bit 0x01 left / 0x02 right / 0x04 middle).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_rdpPointer(
+    env: &mut JNIEnv,
+    _class: JClass,
+    session_id: JString,
+    button_mask: jint,
+    x: jint,
+    y: jint,
+) {
+    let sid = match env.get_string(&session_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "rdpPointer: bad session id");
+            return;
+        }
+    };
+    let svc = match rdp_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    if let Err(e) = svc.pointer(&sid, button_mask as u8, x as u16, y as u16) {
+        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+    }
+}
+
+/// `rdpKey(sessionId, keycode, down): void` — Android keycode → XT scancode
+/// via `rdp_engine::input::operations_for_key`; unmapped keycodes are an
+/// honest no-op.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_rdpKey(
+    env: &mut JNIEnv,
+    _class: JClass,
+    session_id: JString,
+    keycode: jint,
+    down: jboolean,
+) {
+    let sid = match env.get_string(&session_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "rdpKey: bad session id");
+            return;
+        }
+    };
+    let svc = match rdp_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    if let Err(e) = svc.key(&sid, keycode, down != 0) {
+        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+    }
+}
+
+/// `rdpCut(sessionId, text): void` — Unicode text input (IME path): one
+/// press+release pair per char.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_rdpCut(
+    env: &mut JNIEnv,
+    _class: JClass,
+    session_id: JString,
+    text: JString,
+) {
+    let sid = match env.get_string(&session_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "rdpCut: bad session id");
+            return;
+        }
+    };
+    let text = match env.get_string(&text) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "rdpCut: bad text");
+            return;
+        }
+    };
+    let svc = match rdp_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    if let Err(e) = svc.unicode_text(&sid, &text) {
+        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+    }
+}
+
+/// `rdpClose(sessionId): void` — real teardown (pump abort, bus Ended,
+/// lifecycle disconnect).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_rdpClose(
+    env: &mut JNIEnv,
+    _class: JClass,
+    session_id: JString,
+) {
+    let sid = match env.get_string(&session_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "rdpClose: bad session id");
+            return;
+        }
+    };
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    let svc = match rdp_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    if let Err(e) = svc.close(&rt, &sid) {
+        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+    }
+}
+
+/// `rdpSessions(): String` — JSON array of live session ids.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_rdpSessions<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+) -> JString<'local> {
+    let svc = match rdp_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let ids = svc.list_blocking();
+    jstring_from(
+        env,
+        &serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into()),
+    )
+}
