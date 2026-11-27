@@ -10,7 +10,7 @@ app-errors = { workspace = true }
 app-events = { workspace = true }
 credential-vault = { workspace = true }
 connection-manager = { workspace = true }
-russh = "0.65.4"
+russh = { version = "0.65.4", default-features = false, features = ["ring", "flate2"] }
 tokio = { workspace = true, features = ["net", "io-util", "time", "macros", "rt"] }
 tracing = { workspace = true }
 async-trait = { workspace = true }

@@ -1,0 +1,38 @@
+[package]
+name = "rdp-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "RDP client engine (Phase 5): IronRDP 0.17 connection sequence, NLA/CredSSP, TLS with TOFU/pinning"
+
+[dependencies]
+app-errors = { workspace = true }
+connection-manager = { workspace = true }
+credential-vault = { workspace = true }
+tcp-transport = { workspace = true }
+ironrdp = "0.17.0"
+ironrdp-tokio = "0.12.0"
+ironrdp-connector = "0.12.0"
+ironrdp-session = "0.13.0"
+ironrdp-pdu = "0.11.0"
+ironrdp-async = "0.12.0"
+ironrdp-graphics = "0.11.0"
+ironrdp-input = "0.9.0"
+webpki-roots = "0.26"
+base64 = "0.22"
+tokio = { workspace = true, features = ["io-util", "net", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+x509-cert = "0.2"
+x509-parser = "0.18"
+sha2 = "0.10"
+hex = "0.4"
+secrecy = { workspace = true }
+tracing = { workspace = true }
+url = "2.5"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "io-util", "net", "time"] }
+app-db = { workspace = true }
+app-events = { workspace = true }
+credential-vault = { workspace = true, features = ["test-soft-provider"] }

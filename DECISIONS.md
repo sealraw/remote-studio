@@ -182,3 +182,17 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - **Selected:** proceed with IronRDP 0.17 stack for Phase 5 (protocol engine crate), keeping the capability-matrix policy: nothing is TESTED without a real Windows endpoint; negotiation/TLS-handshake-level evidence only until then.
 - **Consequences:** new crate `rdp-engine` at P5-01; Android release builds of the core must keep the linker flags working via cargo-ndk (verified: the workspace .so already cross-builds with the same NDK).
 - **Date:** 2026-11-27.
+
+## D-028 — russh loses its default `rsa` feature: picky pins pkcs1 to a conflicting exact version
+- **Context:** adding `rdp-engine` (ironrdp-connector 0.12 → picky =7.0.0-rc.26 → pkcs1 =0.8.0-rc.4, exact-pinned) broke the workspace build: russh 0.65.4's default `rsa` feature pulls `pkcs1 ^0.8` (0.8.0) — resolver conflict, not a duplicate-version warning.
+- **Facts established:** every key path in the project is Ed25519 (`Algorithm::Ed25519` keygen/load, sshd fixture `ssh-keygen -t ed25519`); the RSA feature is dead weight for us.
+- **Selected:** russh = `default-features = false, features = ["ring", "flate2"]` in ssh-engine, sftp-engine, ssh-terminal (manifest-only fix, no code changes; full SSH suite re-run green).
+- **Rejected:** downgrading picky (ironrdp pins it), vendoring russh, keeping `rsa` with a patch (divergence risk on every update).
+- **Date:** 2026-11-27.
+
+## D-029 — Runtime owns and exposes its VncService; process-static shared_service() is bridge-only
+- **Context:** `vnc_service_connect_frame_input_close` failed ~50% of runs (also on pre-P5-01 baseline). Diagnostic: the engine fails with "vnc runtime not set" while the test's `last_attempt_error` shows a different service instance than the engine's (`svc ptr` mismatch).
+- **Root cause:** both tests in the file call `Runtime::init`, which REPLACES the process-static `VNC_SHARED` via `set_shared_service`; when test B reads `shared_service()` after test A's init (cargo runs tests in parallel threads), B holds A's service while B's engine is bound to B's service — B's `RuntimeScope` sets `app_rt` on A's instance, B's engine reads its own → None → attempt fails nondeterministically.
+- **Selected:** `Runtime` stores `vnc_service: Arc<VncService>` (the exact instance registered in the EngineRegistry) and exposes `pub fn vnc_service()`. Tests (and any in-process multi-runtime consumer) use `rt.vnc_service()`; the static `shared_service()` remains ONLY for the Android JNI bridge (one Runtime per process there).
+- **Consequence:** "single shared service" in D-026 still holds per-runtime; the shared *static* is a bridge convenience, not a test contract. 6/6 consecutive green runs after the fix.
+- **Date:** 2026-11-27.

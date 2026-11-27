@@ -13,7 +13,7 @@ secrecy = { workspace = true }
 tempfile = "3.23.0"
 connection-manager = { workspace = true }
 ssh-engine = { path = "../ssh-engine" }
-russh = "0.65.4"
+russh = { version = "0.65.4", default-features = false, features = ["ring", "flate2"] }
 bytes = "1"
 tokio = { workspace = true }
 tracing = { workspace = true }

@@ -111,6 +111,10 @@ impl ProtocolEngine for VncEngine {
         match self.service.engine_attempt(profile_id).await {
             Ok(()) => AttemptOutcome::Connected,
             Err(e) => {
+                eprintln!(
+                    "vnc engine attempt failed for {profile_id}: {:?} {}",
+                    e.code, e.message
+                );
                 *self
                     .service
                     .last_attempt_error

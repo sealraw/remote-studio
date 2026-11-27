@@ -100,6 +100,13 @@
 - Full docs tree created (docs/00…09) describing real decisions only.
 - Control files created: PROJECT-STATUS, IMPLEMENTATION-PLAN, FEATURE-MATRIX, DECISIONS, CHANGELOG, AGENT-LOG.
 
+## 2026-11-27 — Phase 5 P5-01: rdp-engine crate
+- New crate `rdp-engine` (workspace member): IronRDP 0.17 connection sequence over ironrdp-tokio 0.12 — X.224 negotiation (typed `NegoOutcome`, HYBRID-only request, verbatim failure codes, downgrade rejected), TLS upgrade under `TlsPolicy::{Validate,Tofu,Strict}` (real `ServerCertVerifier` impls, ring signature verify, SPKI SHA-256 fingerprints, resumption disabled per CredSSP ms-cssp §5.1), `ConnectorConfig::from_profile` (protocol gate, `DOMAIN\user` split, vault-only credentials), `map_connector_error` typed taxonomy (negotiation vs auth vs protocol violation, `#[non_exhaustive]` safe), async `connect()` = dial → connect_begin → TLS → mark_as_upgraded → connect_finalize (NoKdcNetworkClient: NTLM-only NLA, KDC fetches typed-rejected) → into_connected.
+- 12 tests: negotiation wire roundtrips (HYBRID-only bits, per-failure-code parsing, truncated-body typed error), SPKI extraction + fingerprint determinism (real openssl cert), connector-config from real profiles + REAL vault (in-memory DB, test SoftKeyProvider).
+- russh 0.65.4 `rsa` default feature (pkcs1 ^0.8) conflicted with picky's pinned `pkcs1 =0.8.0-rc.4` (via ironrdp-connector) — Ed25519-only usage confirmed → russh `default-features=false, features=["ring","flate2"]` on ssh-engine/sftp-engine/ssh-terminal; SSH suite unchanged-green.
+- VNC test race fixed: `Runtime` owns + exposes `vnc_service()`; tests use the runtime's instance instead of the process-static `shared_service()` (parallel `Runtime::init` replaced it mid-connect → "vnc runtime not set"). 6/6 green runs.
+- Workspace gates: fmt clean, clippy `-D warnings` exit 0, **268 passed / 0 failed**; aarch64-android cross-build of rdp-engine exit 0 (cargo ndk).
+
 ## 2026-11-27 — Phase 4 P4-01: rfb-protocol crate
 - New crate `rfb-protocol` (workspace member): RFB 3.3/3.7/3.8 version negotiation, security handshake (None, VNC-auth DES with bit-reversed key — proven vs sniffed reference vector, D-024), ClientInit/ServerInit, all client message encoders, server update parser (Raw/CopyRect/ZRLE rects + DesktopResize/cursor pseudo-encodings, split-read tolerant), keysym mapping, ZRLE codec (solid/packed-palette/plain-RLE, per-tile zlib streams per RFC 6143, D-025).
 - Real RFB protocol-peer fixture for tests (deterministic pattern framebuffer, VNC auth with known password, input echo, resize/cut-text) — not a mock of our client.

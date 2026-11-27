@@ -127,9 +127,10 @@ fn vnc_service_connect_frame_input_close() {
     let port = spawn_fixture_server();
     let pid = vnc_profile(&rt, "vnc svc", "127.0.0.1", port, true);
 
-    // The runtime's registry owns the engine's service; use it (the engine
-    // parks handles there). This mirrors the bridge using shared_service().
-    let svc = remote_studio_core::vnc::shared_service().expect("runtime built vnc service");
+    // The runtime's registry owns the engine's service; use THIS runtime's
+    // instance (shared_service() is process-static: a parallel test's
+    // Runtime::init replaces it mid-connect — the singleton is bridge-only).
+    let svc = rt.vnc_service();
     let sid = match svc.connect(&rt, &pid) {
         Ok(sid) => sid,
         Err(e) => panic!(
@@ -171,7 +172,7 @@ fn vnc_service_rejects_non_vnc_profile_and_unknown_session() {
     let rt = runtime_for(dir.path());
     let port = spawn_fixture_server();
 
-    let svc = remote_studio_core::vnc::shared_service().expect("runtime built vnc service");
+    let svc = rt.vnc_service();
     // Unknown profile → NotFound, no fake session.
     assert_eq!(
         svc.connect(&rt, "no-such-profile").unwrap_err().code,

@@ -19,6 +19,7 @@ members = [
     "crates/tcp-transport",
     "crates/websocket-transport",
         "crates/desktop-renderer",
+    "crates/rdp-engine",
 ]
 
 [workspace.package]
@@ -49,6 +50,7 @@ rfb-protocol = { path = "crates/rfb-protocol" }
 vnc-engine = { path = "crates/vnc-engine" }
 tcp-transport = { path = "crates/tcp-transport" }
 websocket-transport = { path = "crates/websocket-transport" }
+rdp-engine = { path = "crates/rdp-engine" }
 
 [profile.release]
 lto = "thin"

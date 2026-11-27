@@ -21,6 +21,7 @@ pub struct Runtime {
     vault: Arc<Vault>,
     manager: ConnectionManager,
     engine: Arc<ssh_engine::SshEngine>,
+    vnc_service: Arc<crate::vnc::VncService>,
 }
 
 impl Runtime {
@@ -49,7 +50,7 @@ impl Runtime {
         engines.register(Arc::new(crate::vnc::VncEngine {
             service: vnc_service.clone(),
         }));
-        crate::vnc::set_shared_service(vnc_service);
+        crate::vnc::set_shared_service(vnc_service.clone());
         let registry = connection_manager::SessionRegistry::new(bus.clone(), 0);
         let manager = ConnectionManager::new(
             db.clone(),
@@ -68,6 +69,7 @@ impl Runtime {
             vault,
             manager,
             engine: ssh_engine_handle,
+            vnc_service,
         })
     }
 
@@ -87,6 +89,12 @@ impl Runtime {
     }
 
     /// Credential vault.
+    /// This runtime's VNC service (the engine's instance; test/bridge parity
+    /// with `shared_service()` without the process-static race).
+    pub fn vnc_service(&self) -> Arc<crate::vnc::VncService> {
+        self.vnc_service.clone()
+    }
+
     /// Arc-cloned vault (for engines that need owned handles).
     pub fn vault_arc(&self) -> Arc<Vault> {
         self.vault.clone()
