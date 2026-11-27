@@ -373,3 +373,20 @@ Created: PROJECT-STATUS.md, IMPLEMENTATION-PLAN.md, FEATURE-MATRIX.md, DECISIONS
 **Test-harness lesson:** `FixtureSession::accept(...).await` inside the test body deadlocks (fixture awaits client version; client created after). Must be spawned like vnc-engine tests. Also `poll_event()` is async/blocking — bound with `tokio::time::timeout`; one full-frame update per test then break.
 
 **Evidence:** ws_p404.out — **254 passed / 0 failed** (236 + 18 desktop-renderer) exit=0; clippy_p404c.out exit=0 `-D warnings`; fmt clean. Commit `feat(p4-04)`.
+
+
+## A-22 — 2026-11-27 — P4-05: VNC bridge + Kotlin viewer (JNI vnc* surface)
+
+**Goal:** real VNC connect/frame/input/close path from Android: engine registered in the manager, bridge exports, Compose viewer.
+
+**Architecture decision (D-026):** `VncEngine implements ProtocolEngine` (mirrors SshEngine): `manager.connect(profile_id)` drives the lifecycle; the engine `attempt()` performs the real TCP dial + VNC handshake (vault password via `AuthConfig::Password{secret_id}` → `vault.retrieve` + `expose_secret`) and parks the `LiveVncHandle` in `VncService.pending` keyed by profile id. `VncService::connect` claims the parked handle (sole owner → stamps the real registry session id via `Arc::get_mut` BEFORE any clone), inserts into `vncs` as `vnc-{profile}-{conn_sid}`, spawns the pump task (JoinHandle stored on the handle; `close()` aborts + publishes `SessionEvent::Ended`, session_id 0 per registry convention). Runtime scoped per connect (`RuntimeScope` guard set→run→clear) so the engine reads the caller's `SharedRuntime` without a global binding. Bridge `vnc_service()` = `shared_service()` singleton built at `Runtime::init` — engine and bridge share ONE service.
+
+**pump:** loop `request_update(incremental=true)` → `poll_event` under 30 s timeout; FrameUpdate→frames++, ServerCutText→bus StatusChanged "cut-text N bytes", Resized→width/height + "resized WxH"; errors set `ended`/`last_error`.
+
+**Bridge:** 8 `#[cfg(target_os = "android")]` exports (`vncConnect` → session id JSON; `vncFrame` → jbyteArray RGBA direct; `vncSize` JSON {w,h}; `vncPointer`/`vncKey`/`vncCut` (base64 payload) → ok; `vncClose` → ok; `vncSessions` → JSON). `JByteArray::from_raw(null)` needs an `unsafe` block (it is an unsafe fn).
+
+**Kotlin:** `VncViewer` (connect/renderFrame Bitmap ARGB_8888 + copyPixelsFromBuffer, pinch focal-point clamp 1..8, pan, directTap, trackpadDrag, named keysym map + Latin-1 fallback), `VncScreen` composable route (LaunchedEffect connect on Dispatchers.IO, 100 ms frame pump, DisposableEffect close), Profiles row opens VNC for vnc profiles. Import lesson: `asImageBitmap` is the extension `androidx.compose.ui.graphics.asImageBitmap`, not top-level.
+
+**Test harness lessons:** (1) fixture server must `set_nonblocking(true)` on the std listener before `TcpListener::from_std` (tokio panics otherwise); (2) fixture serve loop must pump ONE client message per `serve_update` — `pump_client_messages(1000)` blocks forever waiting for the next message while the client waits for its update (deadlock); (3) tests must use `shared_service()` — the runtime's engine dispatches to the runtime-built service, not a locally-constructed `VncService::new()` (symptom: `last_attempt_error: None`, "vnc runtime not set"); (4) non-RFB probes (ssh greeting) must be tolerated per-connection (`let Ok(sess) = ... else { return }`), not crash the server thread; (5) ssh profile against a VNC port honestly yields ConnectFailed (ssh engine dial), not InvalidInput.
+
+**Evidence:** `cargo test -p remote-studio-core --test vnc_service` 2 passed (connect→pixel-exact pattern frame 320×240→pointer/key/cut→close→frame-errs; dispatch/honest-failure gates). Workspace gates: fmt clean; clippy `-D warnings` exit 0 (clippy_p405.out); `cargo test --workspace` **256 passed / 0 failed** exit 0 (ws_p405.out). NDK rebuild exit 0 (ndk_p405e.out), manual `cp` of the .so into jniLibs (cargo ndk does not overwrite), gradle assembleDebug exit 0 (gradle_p405e.out): APK `nm -D` = 36 `Core_` symbols (8 `Core_vnc`), classes4.dex contains VncViewer.

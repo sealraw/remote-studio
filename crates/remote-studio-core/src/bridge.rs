@@ -7,8 +7,8 @@
 #![cfg(target_os = "android")]
 #![allow(clippy::needless_pass_by_value)] // JNI signature shape
 
-use jni::objects::{JClass, JString};
-use jni::sys::{jint, jlong};
+use jni::objects::{JByteArray, JClass, JString};
+use jni::sys::{jboolean, jbyte, jbyteArray, jint, jlong};
 use jni::JNIEnv;
 use std::sync::{Arc, Mutex};
 
@@ -744,4 +744,280 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_knownHostForget(
     if let Err(e) = crate::trust::KnownHostsService::new(rt.db().clone()).forget(&h, port as u16) {
         throw(env, &e.to_string());
     }
+}
+
+// ---------------------------------------------------------------------------
+// P4-05 additions: VNC bridge — vncConnect/vncFrame/vncPointer/vncKey/
+// vncCut/vncClose on the dedicated vnc.rs runtime (D-019 pattern).
+// ---------------------------------------------------------------------------
+
+fn vnc_service() -> app_errors::AppResult<Arc<crate::vnc::VncService>> {
+    crate::vnc::shared_service()
+}
+
+/// `vncConnect(profileId): String` — real connect (TCP dial + VNC handshake),
+/// returns the session id.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_vncConnect<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    profile_id: JString,
+) -> JString<'local> {
+    let pid = match env.get_string(&profile_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "vncConnect: bad profile id");
+            return null_jstring();
+        }
+    };
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let svc = match vnc_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    match svc.connect(&rt, &pid) {
+        Ok(sid) => jstring_from(env, &sid),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `vncFrame(sessionId): byte[]` — full framebuffer snapshot (RGBA, 4 bytes
+/// per pixel, row-major); dimensions via `vncSize`.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_vncFrame<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    session_id: JString,
+) -> jni::objects::JByteArray<'local> {
+    let sid = match env.get_string(&session_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "vncFrame: bad session id");
+            return unsafe { JByteArray::from_raw(std::ptr::null_mut() as jni::sys::jbyteArray) };
+        }
+    };
+
+    let svc = match vnc_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return unsafe { JByteArray::from_raw(std::ptr::null_mut() as jni::sys::jbyteArray) };
+        }
+    };
+    match svc.frame(&sid) {
+        Ok((fb, _w, _h)) => match env.new_byte_array(fb.len() as i32) {
+            Ok(arr) => {
+                let bytes: Vec<jbyte> = fb.iter().map(|&b| b as i8).collect();
+                if env.set_byte_array_region(&arr, 0, &bytes).is_err() {
+                    throw(env, "vncFrame: copy failed");
+                    return unsafe {
+                        JByteArray::from_raw(std::ptr::null_mut() as jni::sys::jbyteArray)
+                    };
+                }
+                arr
+            }
+            Err(_) => {
+                throw(env, "vncFrame: alloc failed");
+                unsafe { JByteArray::from_raw(std::ptr::null_mut() as jni::sys::jbyteArray) }
+            }
+        },
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            unsafe { JByteArray::from_raw(std::ptr::null_mut() as jni::sys::jbyteArray) }
+        }
+    }
+}
+
+/// `vncSize(sessionId): String` — JSON `{"w":..,"h":..}` current dimensions.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_vncSize<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    session_id: JString,
+) -> JString<'local> {
+    let sid = match env.get_string(&session_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "vncSize: bad session id");
+            return null_jstring();
+        }
+    };
+    let svc = match vnc_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    match svc.frame(&sid) {
+        Ok((_, w, h)) => jstring_from(env, &format!("{{\"w\":{w},\"h\":{h}}}")),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `vncPointer(sessionId, buttonMask, x, y): void` — absolute pointer event.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_vncPointer(
+    env: &mut JNIEnv,
+    _class: JClass,
+    session_id: JString,
+    button_mask: jint,
+    x: jint,
+    y: jint,
+) {
+    let sid = match env.get_string(&session_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "vncPointer: bad session id");
+            return;
+        }
+    };
+    let svc = match vnc_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    if let Err(e) = svc.pointer(&sid, button_mask as u8, x as u16, y as u16) {
+        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+    }
+}
+
+/// `vncKey(sessionId, down, keysym): void` — key event (X keysym).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_vncKey(
+    env: &mut JNIEnv,
+    _class: JClass,
+    session_id: JString,
+    down: jboolean,
+    keysym: jint,
+) {
+    let sid = match env.get_string(&session_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "vncKey: bad session id");
+            return;
+        }
+    };
+    let svc = match vnc_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    if let Err(e) = svc.key(&sid, down != 0, keysym as u32) {
+        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+    }
+}
+
+/// `vncCut(sessionId, text): void` — send clipboard text to the server.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_vncCut(
+    env: &mut JNIEnv,
+    _class: JClass,
+    session_id: JString,
+    text: JString,
+) {
+    let sid = match env.get_string(&session_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "vncCut: bad session id");
+            return;
+        }
+    };
+    let text = match env.get_string(&text) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "vncCut: bad text");
+            return;
+        }
+    };
+    let svc = match vnc_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    if let Err(e) = svc.cut_text(&sid, &text) {
+        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+    }
+}
+
+/// `vncClose(sessionId): void` — real teardown (EOF, bus Ended, lifecycle).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_vncClose(
+    env: &mut JNIEnv,
+    _class: JClass,
+    session_id: JString,
+) {
+    let sid = match env.get_string(&session_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "vncClose: bad session id");
+            return;
+        }
+    };
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    let svc = match vnc_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    if let Err(e) = svc.close(&rt, &sid) {
+        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+    }
+}
+
+/// `vncSessions(): String` — JSON array of live session ids.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_vncSessions<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+) -> JString<'local> {
+    let svc = match vnc_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let ids = svc.list_blocking();
+    jstring_from(
+        env,
+        &serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into()),
+    )
 }

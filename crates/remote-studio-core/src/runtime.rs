@@ -42,6 +42,14 @@ impl Runtime {
         let ssh_engine_handle = Arc::new(ssh_engine::SshEngine::new(db.clone(), vault.clone()));
         let mut engines = EngineRegistry::default();
         engines.register(ssh_engine_handle.clone());
+        // VNC engine (P4-05): the service owns its own runtime; the engine
+        // wires through the shared registry. Bound to the app runtime at the
+        // first vncConnect (real runtime input).
+        let vnc_service = Arc::new(crate::vnc::VncService::new());
+        engines.register(Arc::new(crate::vnc::VncEngine {
+            service: vnc_service.clone(),
+        }));
+        crate::vnc::set_shared_service(vnc_service);
         let registry = connection_manager::SessionRegistry::new(bus.clone(), 0);
         let manager = ConnectionManager::new(
             db.clone(),

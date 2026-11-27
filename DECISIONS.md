@@ -168,3 +168,10 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - **Selected:** encode_rect wraps each tile in its own ZlibEncoder and emits finish()ed streams back-to-back; decode_rect inflates per tile via ZlibDecoder::total_in() to advance the compressed offset and asserts each tile's inflated bytes are fully consumed (grammar check per tile). flate2 rust_backend (no C toolchain dependency for Android cross builds).
 - **Rejected:** single-stream "optimization" (wire-incompatible); per-tile `SyncFence`/stream reuse tricks that break the spec.
 - **Date:** 2026-11-27.
+
+## D-026 — VNC engine dispatch: ProtocolEngine + parked-handle claim, single shared service
+- **Context:** `manager.connect` drives the lifecycle and dispatches by profile protocol; the VNC path must produce real connections, registry session ids, and history rows like SSH — without a second lifecycle implementation.
+- **Facts established:** `VncEngine` cannot hold the caller's `SharedRuntime` (built at `Runtime::init` before any runtime reference exists in tests); a per-connect scope (set→run→clear guard) is the minimal honest binding. A `VncService::new()` created outside `Runtime::init` never receives engine dispatch — the manager talks to the registered instance only.
+- **Selected:** `VncEngine implements ProtocolEngine` (mirrors SshEngine): `attempt()` = real TCP dial + VNC handshake with the vault password, parks `Arc<LiveVncHandle>` in `pending` keyed by profile id; `VncService::connect` runs the manager lifecycle, claims the parked handle (stamps the real registry session id while sole owner via `Arc::get_mut` before any clone), spawns the pump (JoinHandle stored; close aborts + publishes `Ended`). One `VncService` built at `Runtime::init`, shared with the bridge via `shared_service()`.
+- **Rejected:** free-floating `VncService::new()` in tests/bridge (engine never dispatches to it — the P4-05 debug odyssey); OnceLock runtime binding (breaks the second `Runtime::init` in one process); base64 frame transport to Kotlin (raw `jbyteArray` RGBA is direct and cheaper).
+- **Date:** 2026-11-27.

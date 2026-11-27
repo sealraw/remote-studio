@@ -18,6 +18,10 @@ credential-vault.workspace = true
 connection-manager.workspace = true
 ssh-engine = { path = "../ssh-engine" }
 ssh-terminal = { path = "../ssh-terminal" }
+vnc-engine = { path = "../vnc-engine" }
+tcp-transport = { path = "../tcp-transport" }
+base64 = "0.22"
+async-trait.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "io-util", "fs"] }
 jni = "0.21.1"
 secrecy.workspace = true
@@ -27,5 +31,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 tempfile = "3.23.0"
+rfb-protocol = { path = "../rfb-protocol" }
 app-events.workspace = true
 secrecy.workspace = true

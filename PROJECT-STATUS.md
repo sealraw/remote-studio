@@ -10,7 +10,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | 1 — Foundation | DONE (P1-01…P1-06 complete; verification-report in docs/09-release) |
 | 2 — SSH | **DONE** (P2-01…P2-06) |
 | 3 — SFTP | **DONE** (P3-01…P3-05) |
-| 4 — VNC | PLANNED |
+| 4 — VNC | **DONE** (P4-01…P4-05) |
 | 5 — RDP | PLANNED (evaluation-gated, D-005) |
 | 6 — Network tools | PLANNED |
 | 7 — Monitoring & Automation | PLANNED |
@@ -44,7 +44,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | P3-05 bridge + settings | transfer.concurrency/overwrite.confirm in builtin_defs; 8 JNI exports verified in APK (28 Core_/0 CoreCore), Kotlin Entry/sftpEntries/sftpTransfer; gradle assembleDebug green (2599926) |
 
 ## In-progress modules
-P4-05 bridge + Kotlin viewer (next in Phase 4).
+None — Phase 4 complete. Next: Phase 5 (RDP, evaluation-gated per D-005).
 
 
 ## Blocked modules
@@ -55,10 +55,10 @@ P4-05 bridge + Kotlin viewer (next in Phase 4).
 | Real VNC server tests | No VNC server available locally | A minimal **real** RFB test server will be implemented as a test fixture (serving a genuine framebuffer) when Phase 4 starts — it is a protocol peer, not a mock of our client code. |
 
 ## Failed tests
-None (254/254 passing after P4-04: 236 + 18 desktop-renderer).
+None (256/256 passing after P4-05: 254 + 2 vnc_service).
 
 ## Known defects
 None known. (P1-05 found+fixed the vault salt-persistence bug, D-015.)
 
 ## Next milestone
-M11 — P4-05 bridge + Kotlin viewer: JNI vncConnect/vncFrame/vncPointer/vncKey/vncCut/vncClose dedicated runtime (D-019 pattern); Kotlin Core externs + Bitmap rendering RGBA + events via eventPump.
+M11 — P4-05 bridge + Kotlin viewer **DONE**: `VncEngine` ProtocolEngine dispatch + `VncService` singleton (D-026); 8 JNI exports vncConnect/Frame/Size/Pointer/Key/Cut/Close/Sessions; Kotlin `VncViewer` (Bitmap RGBA render, pinch/pan/tap/trackpad, keysym table) + `VncScreen` route; 2 vnc_service tests; workspace 256 passed (A-22).

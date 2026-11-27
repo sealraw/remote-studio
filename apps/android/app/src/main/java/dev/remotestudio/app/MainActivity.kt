@@ -4,6 +4,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,17 +23,22 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.remotestudio.core.Core
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -61,6 +68,7 @@ private sealed interface Screen {
     data object Profiles : Screen
     data object KnownHosts : Screen
     data class Terminal(val sessionId: String) : Screen
+    data class Vnc(val profileId: String) : Screen
 }
 
 @Composable
@@ -83,12 +91,17 @@ private fun AppRoot() {
             )
             is Screen.Profiles -> ProfilesScreen(
                 onOpen = { sid -> screen = Screen.Terminal(sid) },
+                onOpenVnc = { pid -> screen = Screen.Vnc(pid) },
                 onKnownHosts = { screen = Screen.KnownHosts },
                 onBack = { screen = Screen.Home },
             )
             is Screen.KnownHosts -> KnownHostsScreen(onBack = { screen = Screen.Home })
             is Screen.Terminal -> TerminalScreen(
                 sessionId = s.sessionId,
+                onClose = { screen = Screen.Home },
+            )
+            is Screen.Vnc -> VncScreen(
+                profileId = s.profileId,
                 onClose = { screen = Screen.Home },
             )
         }
@@ -158,6 +171,7 @@ private fun HomeScreen(onProfiles: () -> Unit, onTerminal: (String) -> Unit, ref
 @Composable
 private fun ProfilesScreen(
     onOpen: (String) -> Unit,
+    onOpenVnc: (String) -> Unit,
     onKnownHosts: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -188,6 +202,10 @@ private fun ProfilesScreen(
         }
         profiles.forEach { p ->
             OutlinedButton(onClick = {
+                if (p.protocol == "vnc") {
+                    onOpenVnc(p.id)
+                    return@OutlinedButton
+                }
                 runCatching { Core.terminalConnect(p.id) }
                     .onSuccess { sid -> onOpen(sid ?: return@OutlinedButton) }
                     .onFailure { e ->
@@ -200,7 +218,7 @@ private fun ProfilesScreen(
                             error = e.message
                         }
                     }
-            }) { Text("${p.name} — ${p.username}@${p.host}:${p.port}") }
+            }) { Text("${p.name} — ${p.protocol} ${p.host}:${p.port}") }
         }
         Text("New host (password auth)", style = MaterialTheme.typography.titleMedium)
         OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") })
@@ -397,5 +415,83 @@ private fun KnownHostsScreen(onBack: () -> Unit) {
             }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+/**
+ * VNC viewer screen (P4-05): pulls real framebuffer snapshots from the core
+ * at ~10 fps on IO, decodes to Bitmap, renders in an Image; direct-mode
+ * pointer input (absolute tap) + a minimal key row (Enter/arrows/etc.).
+ */
+@Composable
+private fun VncScreen(profileId: String, onClose: () -> Unit) {
+    var viewer by remember { mutableStateOf<dev.remotestudio.core.VncViewer?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var tick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            try {
+                val v = dev.remotestudio.core.VncViewer(Core)
+                v.connect(profileId)
+                viewer = v
+            } catch (e: Exception) {
+                error = e.message ?: "vnc connect failed"
+            }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { viewer?.close() }
+    }
+    // Frame pump: real snapshot pull per tick.
+    LaunchedEffect(viewer) {
+        while (viewer != null) {
+            withContext(Dispatchers.IO) {
+                if (viewer?.renderFrame() != true) {
+                    // No frame yet (server idle): keep polling.
+                }
+            }
+            tick++
+            kotlinx.coroutines.delay(100)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("VNC $profileId", style = MaterialTheme.typography.titleMedium)
+            OutlinedButton(onClick = onClose) { Text("Close") }
+        }
+        error?.let {
+            Text(it, color = MaterialTheme.colorScheme.error)
+            return@Column
+        }
+        val v = viewer
+        if (v == null) {
+            Text("connecting…")
+            return@Column
+        }
+        val placeholder = remember {
+            android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+        }
+        androidx.compose.foundation.Image(
+            bitmap = v.bitmap?.asImageBitmap() ?: placeholder,
+            contentDescription = "VNC framebuffer",
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        v.directTap(offset.x, offset.y)
+                    }
+                },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf("Esc", "Tab", "Enter", "Home", "End", "PageUp", "PageDown", "Left", "Up", "Down", "Right").forEach { k ->
+                OutlinedButton(onClick = { v.tapKey(k) }, contentPadding = PaddingValues(4.dp)) {
+                    Text(k, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+        Text("frames tick $tick", style = MaterialTheme.typography.labelSmall)
     }
 }

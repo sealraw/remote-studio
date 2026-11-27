@@ -115,8 +115,7 @@ Statuses: NOT STARTED / IN PROGRESS / DONE / BLOCKED. Every task lists dependenc
   - Acceptance: WS fixture pipes to RFB fixture; full session over WS identical result to TCP; WSS self-signed with explicit trust + pinned fingerprint match/mismatch tests; commit feat(p4-03).
 - P4-04 desktop rendering + input modes: framebuffer → dirty-rect consumer; touch modes direct (absolute pointer) / trackpad (relative+scroll, settings); pinch-zoom local viewport only; keysym table (ASCII full, Latin-1 sample, arrows/F1-12/modifiers).
   - Acceptance: keysym unit tests; modes produce correct PointerEvent streams (recorded via fixture echo); commit feat(p4-04).
-- P4-05 bridge + Kotlin viewer: JNI vncConnect/vncFrame/vncPointer/vncKey/vncCut/vncClose on dedicated runtime; Kotlin Core externs + Bitmap rendering of RGBA framebuffer + Transfer/Frame events via eventPump.
-  - Acceptance: assembleDebug green, APK nm count updated, gates green; commit feat(p4-05).
+- P4-05 bridge + Kotlin viewer **DONE**: `VncEngine` ProtocolEngine dispatch (dial+handshake+park under profile id; manager lifecycle), `VncService` singleton (engine+bridge share one instance), per-connect runtime scope, pump task (JoinHandle stored, abort on close); 8 JNI exports (vncConnect/Frame/Size/Pointer/Key/Cut/Close/Sessions) — APK nm 36 `Core_`/8 `Core_vnc`; Kotlin `VncViewer` (Bitmap RGBA, pinch/pan/direct-tap/trackpad, keysym table) + `VncScreen` route; 2 vnc_service tests; workspace 256 passed, clippy/fmt clean, assembleDebug green (A-22, D-026).
 
 ## Phase 3 — SFTP (sftp-spec.md)
 

@@ -54,6 +54,16 @@ object Core {
     ): String?
     external fun sftpCancelTransfer(profileId: String, transferId: String)
 
+    // VNC viewer surface (P4-05)
+    external fun vncConnect(profileId: String): String?
+    external fun vncFrame(sessionId: String): ByteArray?
+    external fun vncSize(sessionId: String): String?
+    external fun vncPointer(sessionId: String, buttonMask: Int, x: Int, y: Int)
+    external fun vncKey(sessionId: String, down: Boolean, keysym: Int)
+    external fun vncCut(sessionId: String, text: String)
+    external fun vncClose(sessionId: String)
+    external fun vncSessions(): String?
+
     /** Initializes the core runtime against the app-private data dir. */
     fun init(dataDir: String) {
         val handle = nativeInit(dataDir)
