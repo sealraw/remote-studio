@@ -11,7 +11,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | 2 — SSH | **DONE** (P2-01…P2-06) |
 | 3 — SFTP | **DONE** (P3-01…P3-05) |
 | 4 — VNC | **DONE** (P4-01…P4-05) |
-| 5 — RDP | IN PROGRESS (P5-01 engine DONE; P5-02…P5-03 planned) |
+| 5 — RDP | IN PROGRESS (P5-01 engine DONE; P5-02 compositor+input DONE; P5-03 planned) |
 | 6 — Network tools | PLANNED |
 | 7 — Monitoring & Automation | PLANNED |
 | 8 — Advanced Settings | PLANNED |
@@ -55,12 +55,14 @@ Phase 5 (RDP) — entry gate PASSED (D-027); P5-01 rdp-engine next.
 | Real VNC server tests | No VNC server available locally | A minimal **real** RFB test server will be implemented as a test fixture (serving a genuine framebuffer) when Phase 4 starts — it is a protocol peer, not a mock of our client code. |
 
 ## Failed tests
-None (268/268 passing after P5-01: 256 + 12 rdp-engine).
+None (287/287 passing after P5-02: 256 + 12 rdp-engine P5-01 + 19 compositor).
 
 ## Known defects
 None known. (P1-05 found+fixed the vault salt-persistence bug, D-015.)
 
 ## Next milestone
-M12 — P5-02 framebuffer + input **NEXT**: bitmap updates → RGBA compositor (desktop-renderer reuse), ironrdp_input scancode table, direct/trackpad touch → fastpath input, cliprdr text where verified; then P5-03 bridge + Kotlin RdpViewer + capability matrix (jniLibs .so rebuild covers the new crate via remote-studio-core dependency).
+M12 — P5-02 framebuffer + input **DONE**: `SessionStage` (ActiveStage+DecodedImage wrapper) fast/slow-path compositor + real `ironrdp_input::Database` input + Android-keycode→XT table + Unicode IME path; 19 compositor tests pixel-exact (24/32/16 bpp, RLE, RDP6 planar), recovery-request paths, wire batches; workspace 287 passed (A-24).
+
+M13 — P5-03 bridge + Kotlin RdpViewer **NEXT**: `RdpService` (Runtime-owned getter pattern D-029), 8 JNI exports rdpConnect/Frame/Size/Pointer/Key/Cut/Close/Sessions (P4-05 shape), `TofuStore` impl over KnownHostsRepo (key_type rdp-tls-spki), Kotlin RdpViewer reusing VncViewer shell, NDK rebuild (36→44 `Core_` exports), capability matrix (Unverified without Windows host — recorded blocker).
 
 M11 — P4-05 bridge + Kotlin viewer **DONE**: `VncEngine` ProtocolEngine dispatch + `VncService` singleton (D-026); 8 JNI exports vncConnect/Frame/Size/Pointer/Key/Cut/Close/Sessions; Kotlin `VncViewer` (Bitmap RGBA render, pinch/pan/tap/trackpad, keysym table) + `VncScreen` route; 2 vnc_service tests; workspace 256 passed (A-22).

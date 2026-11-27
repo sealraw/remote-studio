@@ -1,5 +1,11 @@
 # CHANGELOG — Remote Studio
 
+## 2026-11-27 — Phase 5 P5-02: compositor + input mapping
+- `SessionStage` in rdp-engine: thin wrapper over IronRDP `ActiveStage + DecodedImage` (single framebuffer source of truth), built by-value from `ConnectionResult`; fast-path/slow-path frame processing, input ops through the real `ironrdp_input::Database`, software-pointer repaint, typed error mapping (protocol violation vs connect failure, `rdp: `-prefixed verbatim), bitmap-recovery-request surfaced.
+- Input: explicit Android-keycode→XT-scancode table (NDK keycodes.h verified; letters NOT XT-contiguous; 0xE000 extended forms; honest None for unmapped) + `operations_for_key` and Unicode (UTF-16) text path for IME.
+- 19 new tests: pixel-exact 24/32/16 bpp + RLE 16 bpp + RDP6 planar 32 bpp (bottom-up wire + NO_BITMAP_COMPRESSION_HDR facts), out-of-bounds/truncation → recovery request, damage/rect slice agreement, Database→wire event batches (MOVE+DOWN 1 frame 2 events; extended-flag header bits), scancode tables, wire round-trip (press/release dedupe, wheel MouseEvent + WHEEL_NEGATIVE, sync flags).
+- Workspace gates: fmt clean, clippy `-D warnings` exit 0, **287 passed / 0 failed**.
+
 
 ## 2026-11-27 — P3-05: settings + bridge + Kotlin surface for SFTP
 - **Settings:** `transfer.concurrency` (1-8, default 3) and `transfer.overwrite.confirm` (default true) added to builtin definitions; the bridge reads concurrency from the settings engine on every queue open.
