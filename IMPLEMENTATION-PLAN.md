@@ -138,5 +138,14 @@ Statuses: NOT STARTED / IN PROGRESS / DONE / BLOCKED. Every task lists dependenc
 
 Further phase breakdowns are authored at each phase entry (kept out of this file until their interfaces are established — directive §5/§23 forbids speculative filler).
 
+## Phase 5 — RDP (rdp-spec.md; gate D-027 PASSED)
+
+- P5-01 rdp-engine crate: X.224 negotiation + TLS + CredSSP(NLA) over ironrdp-tokio 0.12 / ironrdp 0.17 — real protocol state machines via the library (connect sequence, capabilities, ClientInfo PDU, license passthrough), typed error mapping (negotiation failure vs auth failure vs TLS cert mismatch, messages verbatim), credentials from vault only; rustls server-cert validation with TOFU/pinning reuse of the known-hosts trust store (same policy as WSS: never silent bypass).
+  - Acceptance: protocol-level tests against IronRDP test assets where usable; aarch64-android cross-build of the new crate green; NO fake server tests (a loopback proxy cannot emulate Windows — spec forbids it); commit feat(p5-01).
+- P5-02 framebuffer + input: bitmap updates → RGBA compositor (desktop-renderer reuse), scancode/vk table for IME (ASCII/modifiers/arrows/F-keys), direct/trackpad touch modes → fastpath input events; clipboard text via cliprdr static channel only where IronRDP behavior is verified.
+  - Acceptance: compositor unit tests vs IronRDP bitmap test vectors; input encoder unit tests; commit feat(p5-02).
+- P5-03 bridge + Kotlin surface: rdpConnect/Frame/Size/Pointer/Key/Cut/Close/Sessions JNI exports (same shape as P4-05, D-019 runtime isolation); RdpViewer reusing the VncViewer Bitmap/pinch/pan shell; capability matrix updated with explicit statuses (Unverified without Windows host).
+  - Acceptance: assembleDebug green, APK nm counts updated, gates green; commit feat(p5-03).
+
 ## Commit discipline
 Every DONE task group = git commit with conventional message; control files updated in the same commit.

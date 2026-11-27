@@ -1,6 +1,6 @@
 # RDP Spec — Remote Studio (Phase 5 target)
 
-Status: PLANNED (evaluation-gated). Library candidate: IronRDP 0.17 / ironrdp-tokio 0.12 (D-005). **Gate at Phase 5 entry:** compile ironrdp-tokio for aarch64-linux-android; if the build fails on Android toolchain, document failure and re-evaluate (alternatives or self-implemented subset would be a new decision, never a fake engine).
+Status: Gate PASSED (D-027, 2026-11-27) — ironrdp-tokio 0.12 + ironrdp 0.17 compile clean for aarch64-linux-android (release, linker64 interpreter). Library: IronRDP 0.17 / ironrdp-tokio 0.12 (D-005). Full integration evidence still requires a real Windows host (external blocker); capability matrix stays Unverified until then.
 
 ## Core pipeline (to implement/verify)
 - X.224 connection negotiation (requested protocols: TLS | CredSSP/NLA per profile+settings; never silently downgrade).

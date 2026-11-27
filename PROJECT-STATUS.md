@@ -11,7 +11,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | 2 — SSH | **DONE** (P2-01…P2-06) |
 | 3 — SFTP | **DONE** (P3-01…P3-05) |
 | 4 — VNC | **DONE** (P4-01…P4-05) |
-| 5 — RDP | PLANNED (evaluation-gated, D-005) |
+| 5 — RDP | IN PROGRESS (gate PASSED, D-027; P5-01…P5-03 planned) |
 | 6 — Network tools | PLANNED |
 | 7 — Monitoring & Automation | PLANNED |
 | 8 — Advanced Settings | PLANNED |
@@ -44,7 +44,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | P3-05 bridge + settings | transfer.concurrency/overwrite.confirm in builtin_defs; 8 JNI exports verified in APK (28 Core_/0 CoreCore), Kotlin Entry/sftpEntries/sftpTransfer; gradle assembleDebug green (2599926) |
 
 ## In-progress modules
-None — Phase 4 complete. Next: Phase 5 (RDP, evaluation-gated per D-005).
+Phase 5 (RDP) — entry gate PASSED (D-027); P5-01 rdp-engine next.
 
 
 ## Blocked modules
