@@ -36,6 +36,11 @@ pub struct ConnectorConfig {
     pub client_name: String,
     /// Connect timeout in ms (from the profile).
     pub connect_ms: u32,
+    /// Optional clipboard (CLIPRDR static channel) text-exchange bridge.
+    /// `Some` → the engine attaches `CliprdrClient` before `connect_begin`
+    /// (GCC advertises the channel); `None` → session without clipboard
+    /// (P5-03 behavior). Clone copies the handle (Arc), never the text.
+    pub cliprdr: Option<crate::cliprdr::ClipTextHandle>,
 }
 
 impl ConnectorConfig {
@@ -81,6 +86,7 @@ impl ConnectorConfig {
             },
             client_name: "remote-studio".to_string(),
             connect_ms: profile.timeouts.connect_ms.max(1) as u64 as u32,
+            cliprdr: None, // opt-in: core injects ClipTextHandle for clipboard sessions
         })
     }
 }

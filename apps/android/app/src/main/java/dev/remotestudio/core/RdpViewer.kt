@@ -195,6 +195,21 @@ class RdpViewer(private val core: Core) {
         core.rdpCut(sid, text)
     }
 
+    /** Local clipboard → remote session (clipboard sync out, P5-04). */
+    fun copyLocalToRemote(text: String) {
+        val sid = sessionId ?: return
+        core.rdpClipSet(sid, text)
+    }
+
+    /**
+     * Remote session clipboard → local (P5-04). Blocks up to [timeoutMs]
+     * waiting for the server's FormatDataResponse; `null` on timeout.
+     */
+    fun pasteRemoteClipboard(timeoutMs: Long = 3000): String? {
+        val sid = sessionId ?: return null
+        return core.rdpClipGet(sid, timeoutMs)
+    }
+
     /** Real teardown: session close on the core side. */
     fun close() {
         sessionId?.let { core.rdpClose(it) }

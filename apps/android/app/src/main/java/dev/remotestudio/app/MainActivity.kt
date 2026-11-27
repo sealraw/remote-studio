@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import dev.remotestudio.core.Core
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -514,6 +515,8 @@ private fun VncScreen(profileId: String, onClose: () -> Unit) {
  */
 @Composable
 private fun RdpScreen(profileId: String, onClose: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     var viewer by remember { mutableStateOf<dev.remotestudio.core.RdpViewer?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var tick by remember { mutableIntStateOf(0) }
@@ -574,6 +577,31 @@ private fun RdpScreen(profileId: String, onClose: () -> Unit) {
                     }
                 },
         )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            OutlinedButton(
+                onClick = {
+                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                        as android.content.ClipboardManager
+                    val text = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                    if (text.isNotEmpty()) v.copyLocalToRemote(text)
+                },
+                contentPadding = PaddingValues(4.dp),
+            ) { Text("Clip→", style = MaterialTheme.typography.labelSmall) }
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        val text = v.pasteRemoteClipboard()
+                        if (text != null) {
+                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("rdp", text))
+                        }
+                    }
+                },
+                contentPadding = PaddingValues(4.dp),
+            ) { Text("→Clip", style = MaterialTheme.typography.labelSmall) }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf("Esc", "Tab", "Return", "Home", "End", "PageUp", "PageDown", "Left", "Up", "Down", "Right").forEach { k ->
                 OutlinedButton(onClick = { v.tapKey(k) }, contentPadding = PaddingValues(4.dp)) {

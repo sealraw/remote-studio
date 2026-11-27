@@ -65,6 +65,6 @@ M12 — P5-02 framebuffer + input **DONE**: `SessionStage` (ActiveStage+DecodedI
 
 M13 — P5-03 bridge + Kotlin RdpViewer **DONE**: `RdpService` dispatch (engine registry, D-019/D-029), `RdpTofuStore` over known_hosts (rdp-tls-spki, unconfirmed first sighting + explicit-confirm reconnect, D-031), 8 JNI exports rdpConnect/Frame/Size/Pointer/Key/Cut/Close/Sessions (APK nm 44 `Core_`, 8 `Core_rdp`), Kotlin `RdpViewer` + `RdpScreen` route (Android keycodes D-030, Unicode text path); host tests 3/3 (dispatch honesty, TOFU end-to-end vs real rustls TLS server, unmapped keycodes) (A-25).
 
-M14 — Phase 5 close-out **NEXT**: real Windows host integration evidence remains the recorded blocker (capability matrix Unverified); remaining scope: cliprdr text where IronRDP behavior is verified, Phase 6 (network tools) planning per IMPLEMENTATION-PLAN.
+M14 — Phase 5 close-out **NEXT**: real Windows host integration evidence remains the recorded blocker (capability matrix Unverified); P5-04 cliprdr text exchange DONE at codec level (8 engine tests, D-032); remaining scope: Phase 6 (network tools) planning per IMPLEMENTATION-PLAN.
 
 M11 — P4-05 bridge + Kotlin viewer **DONE**: `VncEngine` ProtocolEngine dispatch + `VncService` singleton (D-026); 8 JNI exports vncConnect/Frame/Size/Pointer/Key/Cut/Close/Sessions; Kotlin `VncViewer` (Bitmap RGBA render, pinch/pan/tap/trackpad, keysym table) + `VncScreen` route; 2 vnc_service tests; workspace 256 passed (A-22).

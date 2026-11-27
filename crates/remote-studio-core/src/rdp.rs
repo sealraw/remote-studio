@@ -20,7 +20,7 @@ use connection_manager::profile::{HostKeyPolicy, ProtocolType};
 use rdp_engine::session::RdpConnected;
 use rdp_engine::tls::tofu::{Recorded, TofuStore};
 use rdp_engine::tls::TlsPolicy;
-use rdp_engine::{rdp_connect, ConnectorConfig, SessionStage};
+use rdp_engine::{rdp_connect, ClipTextHandle, ConnectorConfig, SessionStage};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::runtime::{Handle as TokioHandle, Runtime as TokioRuntime};
@@ -28,6 +28,32 @@ use tokio::sync::Mutex as AsyncMutex;
 
 /// known_hosts key_type for RDP TLS SPKI SHA-256 fingerprints.
 pub const RDP_KEY_TYPE: &str = "rdp-tls-spki";
+
+/// P5-04 pump step: after processing an inbound frame, drain pending
+/// CLIPRDR backend requests into extra wire frames (synthetic first copy,
+/// FormatDataResponse). Clipboard encode failures degrade to a log note —
+/// the session's own response frames are always preserved, never dropped.
+async fn self_clipboard_drain(
+    stage: &AsyncMutex<SessionStage>,
+    responses: Vec<Vec<u8>>,
+) -> Vec<Vec<u8>> {
+    let mut stage = stage.lock().await;
+    let Some(clip) = stage.clip_state() else {
+        return responses;
+    };
+    match stage.clipboard_drain(&clip) {
+        Ok(extra) if extra.is_empty() => responses,
+        Ok(extra) => {
+            let mut all = responses;
+            all.extend(extra);
+            all
+        }
+        Err(e) => {
+            tracing::warn!("clipboard drain failed: {}", e.message);
+            responses
+        }
+    }
+}
 
 /// Trust-store backed by the app known-hosts repo (`KnownHostsRepo`, same
 /// store SSH uses — distinct key type, no silent bypass).
@@ -128,6 +154,9 @@ pub struct LiveRdpHandle {
     pub spki_sha256_hex: String,
     /// Pump task abort handle (set right after spawn; close aborts it).
     pub pump: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Clipboard state bridge (None when the session opted out / pre-P5-04
+    /// call sites constructing the handle directly in tests).
+    pub clip: Option<ClipTextHandle>,
 }
 
 impl LiveRdpHandle {
@@ -297,7 +326,11 @@ impl RdpService {
         }
         let host = profile.host.as_str().to_string();
         let addr = format!("{host}:{}", profile.port);
-        let cfg = ConnectorConfig::from_profile(&profile, runtime.vault())?;
+        let mut cfg = ConnectorConfig::from_profile(&profile, runtime.vault())?;
+        // P5-04: opt-in clipboard text exchange — one handle shared by the
+        // engine backend (pump task) and core ops (JNI threads).
+        let clip = ClipTextHandle::new();
+        cfg.cliprdr = Some(clip.clone());
         let policy = tls_policy_for(&profile);
         let dial_timeout =
             std::time::Duration::from_millis(profile.timeouts.connect_ms.max(1) as u64);
@@ -344,11 +377,15 @@ impl RdpService {
             profile_id: profile_id.to_string(),
             conn_session_id: String::new(),
             rt: self.rt.handle().clone(),
-            stage: AsyncMutex::new(SessionStage::new(connected.result)),
+            stage: AsyncMutex::new(SessionStage::new_with_clip(
+                connected.result,
+                Some(clip.state.clone()),
+            )),
             framed: AsyncMutex::new(connected.framed),
             state: Mutex::new(RdpPumpState::default()),
             spki_sha256_hex: connected.spki_sha256_hex,
             pump: Mutex::new(None),
+            clip: Some(clip),
         });
         self.pending.lock().await.insert(profile_id.to_string(), lh);
         Ok(())
@@ -389,6 +426,13 @@ impl RdpService {
                             }
                         }
                     };
+                    // CLIPRDR backend flags → outbound PDUs (non-reentrant
+                    // drain: MonitorReady → synthetic copy; data request →
+                    // FormatDataResponse). Clipboard failures never kill the
+                    // session pump (P5-04).
+                    // CLIPRDR backend flags → outbound PDUs (non-reentrant
+                    // drain; failures degrade to a log note, P5-04).
+                    let responses = self_clipboard_drain(&lh.stage, responses).await;
                     {
                         let mut st = lh.state.lock().unwrap();
                         st.frames += 1;
@@ -490,6 +534,58 @@ impl RdpService {
         let responses =
             h.rt.block_on(async { h.stage.lock().await.process_input(ops) })?;
         self.write_responses(&h, &responses)
+    }
+
+    /// Local clipboard → remote session: snapshot the text, announce the
+    /// CF_UNICODETEXT format (initiate_copy). The wire answer flows when the
+    /// server issues its FormatDataRequest; the pump answers it with the
+    /// snapshotted text.
+    pub fn clip_set(&self, session_id: &str, text: &str) -> AppResult<()> {
+        let h = self.lookup(session_id)?;
+        let clip = self.clip_handle(&h)?;
+        clip.state.set_local_text(text.to_string());
+        let responses =
+            h.rt.block_on(async { h.stage.lock().await.clipboard_send_text() })?;
+        self.write_responses(&h, &responses)
+    }
+
+    /// Remote session clipboard → local: request CF_UNICODETEXT from the
+    /// server and wait up to `timeout_ms` for the FormatDataResponse. The
+    /// request is issued under the stage lock; the answer is observed via
+    /// the `ClipTextHandle` (NO stage lock while waiting — the pump needs
+    /// it to process the inbound response).
+    pub fn clip_get(&self, session_id: &str, timeout_ms: u64) -> AppResult<Option<String>> {
+        let h = self.lookup(session_id)?;
+        let clip = self.clip_handle(&h)?;
+        // Invalidate any stale result before requesting.
+        let responses =
+            h.rt.block_on(async { h.stage.lock().await.clipboard_request_text() })?;
+        self.write_responses(&h, &responses)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+        while std::time::Instant::now() < deadline {
+            if let Some(result) = clip.state.take_paste_result() {
+                return Ok(result.ok());
+            }
+            if let Ok(st) = h.state.try_lock() {
+                if st.ended {
+                    return Err(AppError::new(
+                        ErrorCode::ConnectionLost,
+                        "rdp session ended",
+                    ));
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Ok(None) // timeout: no answer from the server
+    }
+
+    fn clip_handle(&self, h: &Arc<LiveRdpHandle>) -> AppResult<ClipTextHandle> {
+        h.clip.clone().ok_or_else(|| {
+            AppError::new(
+                ErrorCode::NotImplemented,
+                "clipboard not enabled for this session",
+            )
+        })
     }
 
     fn write_responses(&self, h: &Arc<LiveRdpHandle>, responses: &[Vec<u8>]) -> AppResult<()> {

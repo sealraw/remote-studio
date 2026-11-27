@@ -27,7 +27,10 @@
 //! RDP6 planar 32 bpp, out-of-bounds rejection, truncation recovery
 //! request, input encoding round-trip).
 
+use crate::cliprdr::ClipTextState;
 use app_errors::{AppError, AppResult, ErrorCode};
+use ironrdp_cliprdr::pdu::OwnedFormatDataResponse;
+use ironrdp_cliprdr::CliprdrClient;
 use ironrdp_connector::ConnectionResult;
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_input::Database;
@@ -46,6 +49,10 @@ pub struct SessionStage {
     stage: ActiveStage,
     image: DecodedImage,
     input: Database,
+    /// Shared clipboard state bridge (P5-04). `None` when the session was
+    /// connected without the CLIPRDR channel (cfg.cliprdr absent). The
+    /// backend inside the channel holds a clone of the same `Arc`.
+    clip: Option<std::sync::Arc<ClipTextState>>,
 }
 
 impl SessionStage {
@@ -53,6 +60,17 @@ impl SessionStage {
     /// fields IronRDP's own screenshot example passes to
     /// `ActiveStageBuilder`).
     pub fn new(result: ConnectionResult) -> Self {
+        Self::new_with_clip(result, None)
+    }
+
+    /// As `new`, registering the shared clipboard state so the pump can
+    /// drain backend-requested PDUs (`clipboard_drain`). The channel's
+    /// backend holds another `Arc` to the same state (created by
+    /// `ConnectorConfig.cliprdr`).
+    pub fn new_with_clip(
+        result: ConnectionResult,
+        clip: Option<std::sync::Arc<ClipTextState>>,
+    ) -> Self {
         let image = DecodedImage::new(
             PixelFormat::RgbA32,
             result.desktop_size.width,
@@ -73,7 +91,13 @@ impl SessionStage {
             stage,
             image,
             input: Database::new(),
+            clip,
         }
+    }
+
+    /// The shared clipboard state, if clipboard was enabled for this session.
+    pub fn clip_state(&self) -> Option<std::sync::Arc<ClipTextState>> {
+        self.clip.clone()
     }
 
     /// Processes one server fast-path frame (as read via
@@ -126,6 +150,94 @@ impl SessionStage {
             .process_fastpath_input(&mut self.image, events)
             .map_err(session_error)?;
         Ok(frames_from(outputs))
+    }
+
+    /// Announces client clipboard content to the server (`initiate_copy`):
+    /// during channel Initialization this bundles Capabilities +
+    /// TemporaryDirectory + FormatList; once Ready it is a bare FormatList.
+    /// Returns the frames to write to the wire (empty when the channel is
+    /// not attached / not yet in a sendable state — honest no-op).
+    pub fn clipboard_send_text(&mut self) -> AppResult<Vec<Vec<u8>>> {
+        let Some(clip) = self.stage.get_svc_processor_mut::<CliprdrClient>() else {
+            return Ok(Vec::new());
+        };
+        let msgs = clip
+            .initiate_copy(&crate::cliprdr::client_text_formats())
+            .map_err(clip_pdu_error)?;
+        Ok(frames_from_svc(msgs.into(), &mut self.stage))
+    }
+
+    /// Requests the remote clipboard text (`initiate_paste(CF_UNICODETEXT)`).
+    /// The answer arrives asynchronously as a FormatDataResponse routed to
+    /// the backend; core observes it via `ClipTextHandle`. Honest no-op when
+    /// the channel is absent; `PduError` when not Ready yet (call again
+    /// after the handshake completes).
+    pub fn clipboard_request_text(&mut self) -> AppResult<Vec<Vec<u8>>> {
+        let Some(clip) = self.stage.get_svc_processor_mut::<CliprdrClient>() else {
+            return Ok(Vec::new());
+        };
+        let msgs = clip
+            .initiate_paste(crate::cliprdr::CF_UNICODETEXT)
+            .map_err(clip_pdu_error)?;
+        Ok(frames_from_svc(msgs.into(), &mut self.stage))
+    }
+
+    /// Answers a server FormatDataRequest with the local text (UTF-16LE,
+    /// CRLF, NUL-terminated — the CF_UNICODETEXT wire shape).
+    pub fn clipboard_submit_text(&mut self, text: &str) -> AppResult<Vec<Vec<u8>>> {
+        let Some(clip) = self.stage.get_svc_processor_mut::<CliprdrClient>() else {
+            return Ok(Vec::new());
+        };
+        let win = text.replace('\n', "\r\n");
+        let mut payload: Vec<u8> = win.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        payload.extend_from_slice(&[0, 0]);
+        let msgs = clip
+            .submit_format_data(OwnedFormatDataResponse::new_data(payload))
+            .map_err(clip_pdu_error)?;
+        Ok(frames_from_svc(msgs.into(), &mut self.stage))
+    }
+
+    /// Answers a server FormatDataRequest with an error (data unavailable).
+    pub fn clipboard_submit_error(&mut self) -> AppResult<Vec<Vec<u8>>> {
+        let Some(clip) = self.stage.get_svc_processor_mut::<CliprdrClient>() else {
+            return Ok(Vec::new());
+        };
+        let msgs = clip
+            .submit_format_data(OwnedFormatDataResponse::new_error())
+            .map_err(clip_pdu_error)?;
+        Ok(frames_from_svc(msgs.into(), &mut self.stage))
+    }
+
+    /// Drives one pending backend request into wire PDUs (drain step run by
+    /// the pump after `process_*`; the backend never emits reentrantly):
+    /// - `advertise_pending` → synthetic first copy (Capabilities + TempDir
+    ///   + FormatList, MS-RDPECLIP 3.2.5.1);
+    /// - `submit_pending` → FormatDataResponse for the current local text.
+    ///
+    /// Returns the frames to write.
+    pub fn clipboard_drain(&mut self, state: &ClipTextState) -> AppResult<Vec<Vec<u8>>> {
+        let mut out = Vec::new();
+        if state.take_advertise() {
+            out.extend(self.clipboard_send_text()?);
+        }
+        if state.take_submit() {
+            // Submit what we have; an empty local clipboard answers with an
+            // error response (spec: never leave the request unanswered).
+            let text = state.local_text();
+            if text.is_empty() {
+                out.extend(self.clipboard_submit_error()?);
+            } else {
+                out.extend(self.clipboard_submit_text(&text)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether the CLIPRDR channel is attached to this session.
+    pub fn has_clipboard(&mut self) -> bool {
+        self.stage
+            .get_svc_processor_mut::<CliprdrClient>()
+            .is_some()
     }
 
     /// The composited RGBA framebuffer (RgbA32: R,G,B,A per pixel,
@@ -183,6 +295,34 @@ impl SessionStage {
         (pos.x, pos.y)
     }
 }
+
+/// Encodes SVC processor messages (clipboard PDUs) into wire frames through
+/// the stage (MCS channel routing + chunking + TPKT/X.224 headers).
+fn frames_from_svc(
+    messages: Vec<ironrdp_svc::SvcMessage>,
+    stage: &mut ActiveStage,
+) -> Vec<Vec<u8>> {
+    match stage.process_svc_messages_by_name(&CLIPRDR_CHANNEL_NAME, messages) {
+        Ok(frame) => vec![frame],
+        // Clipboard failures must not kill the session pump: log-level
+        // degradation, empty response (the channel re-handshakes from the
+        // server side on the next copy).
+        Err(e) => {
+            tracing::warn!("cliprdr encode failed: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// `PduError` from explicit clipboard calls (initiate/submit) → typed app
+/// error (e.g. submit before Ready). Surface-level: pump-visible.
+fn clip_pdu_error(e: ironrdp_pdu::PduError) -> AppError {
+    AppError::new(ErrorCode::ProtocolViolation, format!("rdp: cliprdr: {e}"))
+}
+
+/// Well-known CLIPRDR channel name (NUL-terminated, MS-RDPECLIP).
+const CLIPRDR_CHANNEL_NAME: ironrdp_pdu::gcc::ChannelName =
+    ironrdp_pdu::gcc::ChannelName::from_static(b"cliprdr\0");
 
 fn frames_from(outputs: Vec<ActiveStageOutput>) -> Vec<Vec<u8>> {
     outputs

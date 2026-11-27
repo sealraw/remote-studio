@@ -71,6 +71,8 @@ object Core {
     external fun rdpPointer(sessionId: String, buttonMask: Int, x: Int, y: Int)
     external fun rdpKey(sessionId: String, keycode: Int, down: Boolean)
     external fun rdpCut(sessionId: String, text: String)
+    external fun rdpClipSet(sessionId: String, text: String)
+    external fun rdpClipGet(sessionId: String, timeoutMs: Long): String?
     external fun rdpClose(sessionId: String)
     external fun rdpSessions(): String?
 

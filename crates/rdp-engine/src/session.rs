@@ -16,6 +16,7 @@ use crate::error::map_connector_error;
 use crate::tls::{tls_upgrade, TlsPolicy};
 use app_errors::{AppError, AppResult, ErrorCode};
 use ironrdp_async::{connect_begin, connect_finalize, mark_as_upgraded};
+use ironrdp_cliprdr::CliprdrClient;
 use ironrdp_connector::ClientConnector;
 use ironrdp_tokio::TokioFramed;
 use tokio::net::TcpStream;
@@ -63,6 +64,16 @@ pub async fn connect(
 
     let mut framed: TokioFramed<TcpStream> = TokioFramed::new(stream);
     let mut connector = ClientConnector::new(ironrdp_config(cfg), client_addr);
+    if let Some(clip) = &cfg.cliprdr {
+        // CLIPRDR static virtual channel (text clipboard): attached BEFORE
+        // connect_begin so the GCC client data advertises it (connection.rs
+        // feeds `static_channels.values()` into `create_gcc_blocks`). The
+        // backend is the engine bridge; policy/state stays in core (D-032).
+        let state = clip.state.clone();
+        connector.attach_static_channel(CliprdrClient::new(Box::new(
+            crate::cliprdr::ClipTextBackend::new(state),
+        )));
+    }
 
     // 1. X.224 negotiation + GCC over plaintext.
     let should_upgrade = connect_begin(&mut framed, &mut connector)

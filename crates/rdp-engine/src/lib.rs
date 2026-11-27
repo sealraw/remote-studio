@@ -20,6 +20,7 @@
 //! full-session framing against a real Windows host remains an external
 //! blocker recorded in PROJECT-STATUS.
 
+pub mod cliprdr;
 pub mod compositor;
 pub mod config;
 pub mod error;
@@ -28,6 +29,7 @@ pub mod negotiation;
 pub mod session;
 pub mod tls;
 
+pub use cliprdr::{ClipTextHandle, ClipTextState, CF_UNICODETEXT};
 pub use compositor::SessionStage;
 pub use config::{ConnectorConfig, DesktopSize};
 pub use error::map_connector_error;

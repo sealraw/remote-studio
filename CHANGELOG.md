@@ -1,5 +1,13 @@
 # CHANGELOG — Remote Studio
 
+## 2026-11-27 — Phase 5 P5-04: RDP clipboard (cliprdr text exchange)
+- `rdp-engine/src/cliprdr.rs`: `ClipTextBackend` implements the REAL `ironrdp_cliprdr` backend (temporary_directory/caps/on_ready/on_request_format_list/on_remote_copy/on_format_data_request/on_format_data_response + file/lock no-ops) over `ClipTextState` (atomics + `Mutex<String>` shared by `Arc` — D-032 non-reentrant flag-driven drain); `CF_UNICODETEXT`, 1 MiB cap, UTF-16LE+CRLF+NUL wire shape with LF normalization; 8 codec-level unit tests (MonitorReady handshake, 3-PDU init batch, format-list ack + sequence bump, paste response/error, submit roundtrip, oversize reject, constant id).
+- Attach: `ConnectorConfig.cliprdr: Option<ClipTextHandle>` → `session.rs` attaches `CliprdrClient` via `attach_static_channel` BEFORE `connect_begin` (GCC advertises the channel); opt-in (absent = P5-03 behavior).
+- Compositor: `SessionStage::clipboard_send_text/request_text/submit_text/submit_error/drain` encode PDUs through `ActiveStage::process_svc_processor_messages` (MCS routing + TPKT); drain runs as a PUMP STEP after frame processing (failures degrade to a log note, never session teardown).
+- Core: pump drain hook; `RdpService::clip_set` (snapshot text + initiate_copy) and `clip_get` (initiate_paste + lock-free poll of `ClipTextHandle.take_paste_result`, bounded by JNI timeout).
+- Bridge: JNI `rdpClipSet(sessionId, text)` / `rdpClipGet(sessionId, timeoutMs): String?` (null on timeout, tagged error throws); Kotlin `Core` externs + `RdpViewer.copyLocalToRemote/pasteRemoteClipboard` + RdpScreen `Clip→`/`→Clip` buttons (Android ClipboardManager).
+
+
 ## 2026-11-27 — Phase 5 P5-03: RDP bridge + Kotlin viewer
 - `RdpService` in remote-studio-core: engine-registry dispatch ("rdp"), dedicated 2-worker runtime (D-019), Runtime-owned getter (D-029 parity); per-session pump (`read_pdu` → compositor → responses written via `ironrdp_async::FramedWrite`), pointer/key/Unicode input, verbatim `last_attempt_error` on failed attempts.
 - TOFU over known_hosts: `RdpTofuStore` (key_type `rdp-tls-spki`) records the first sighting UNCONFIRMED by parsing the fingerprint from the verbatim `trust-pending:` rejection; UI confirm + reconnect is the accept mechanism (SSH parity); lookup is port-agnostic; Strict+pin → pinned policy.

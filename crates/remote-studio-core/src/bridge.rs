@@ -8,7 +8,7 @@
 #![allow(clippy::needless_pass_by_value)] // JNI signature shape
 
 use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jboolean, jbyte, jbyteArray, jint, jlong};
+use jni::sys::{jboolean, jbyte, jint, jlong};
 use jni::JNIEnv;
 use std::sync::{Arc, Mutex};
 
@@ -1245,6 +1245,79 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_rdpCut(
     };
     if let Err(e) = svc.unicode_text(&sid, &text) {
         throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+    }
+}
+
+/// `rdpClipSet(sessionId, text): void` — local clipboard → remote session
+/// (announces CF_UNICODETEXT; the pump answers the server's data request
+/// with the snapshotted text).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_rdpClipSet(
+    env: &mut JNIEnv,
+    _class: JClass,
+    session_id: JString,
+    text: JString,
+) {
+    let sid = match env.get_string(&session_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "rdpClipSet: bad session id");
+            return;
+        }
+    };
+    let text = match env.get_string(&text) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "rdpClipSet: bad text");
+            return;
+        }
+    };
+    let svc = match rdp_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    if let Err(e) = svc.clip_set(&sid, &text) {
+        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+    }
+}
+
+/// `rdpClipGet(sessionId, timeoutMs): String?` — remote session clipboard →
+/// local (requests CF_UNICODETEXT from the server; waits for the
+/// FormatDataResponse). `null` on timeout; throws on session/protocol
+/// errors.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_rdpClipGet<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    session_id: JString,
+    timeout_ms: jint,
+) -> JString<'local> {
+    let sid = match env.get_string(&session_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "rdpClipGet: bad session id");
+            return null_jstring();
+        }
+    };
+    let svc = match rdp_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    match svc.clip_get(&sid, timeout_ms.max(0) as u64) {
+        Ok(Some(text)) => jstring_from(env, &text),
+        Ok(None) => null_jstring(),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
     }
 }
 
