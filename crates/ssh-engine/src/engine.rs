@@ -27,6 +27,28 @@ pub struct SshHandler {
     host: String,
     port: u16,
     pinned_fingerprint: std::sync::Mutex<Option<String>>,
+    /// Server-initiated `forwarded-tcpip` channels (remote forward `-R`).
+    /// The russh default handler accepts and DROPS them; every handler built
+    /// after P6-01 carries a queue so `open_remote_forward` can drain it.
+    forwarded: Option<tokio::sync::mpsc::UnboundedSender<russh::Channel<russh::client::Msg>>>,
+}
+
+impl SshHandler {
+    pub(crate) fn new(
+        verifier: Box<dyn HostKeyVerifier>,
+        profile_id: String,
+        host: String,
+        port: u16,
+    ) -> Self {
+        Self {
+            verifier,
+            profile_id,
+            host,
+            port,
+            pinned_fingerprint: std::sync::Mutex::new(None),
+            forwarded: None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -71,6 +93,24 @@ impl client::Handler for SshHandler {
             ))),
         }
     }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<russh::client::Msg>,
+        _connected_address: &str,
+        _connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: russh::client::ChannelOpenHandle,
+        _session: &mut russh::client::Session,
+    ) -> Result<(), Self::Error> {
+        // Accept on the wire, then queue for the remote-forward drain.
+        reply.accept().await;
+        if let Some(tx) = &self.forwarded {
+            let _ = tx.send(channel);
+        }
+        Ok(())
+    }
 }
 
 /// The real SSH protocol engine (tag "ssh").
@@ -113,7 +153,9 @@ impl SshEngine {
         self.take_session(profile_id).await
     }
 
-    fn client_config(timeouts: &connection_manager::profile::TimeoutConfig) -> Arc<client::Config> {
+    pub(crate) fn client_config(
+        timeouts: &connection_manager::profile::TimeoutConfig,
+    ) -> Arc<client::Config> {
         client::Config {
             inactivity_timeout: Some(
                 Duration::from_millis(timeouts.read_ms as u64).max(Duration::from_secs(5)),
@@ -175,6 +217,20 @@ impl SshEngine {
         db: app_db::Db,
         vault: Arc<Vault>,
     ) -> AppResult<Handle<SshHandler>> {
+        Self::dial_for_profile_with_queue(profile, db, vault, None).await
+    }
+
+    /// `dial_for_profile` variant that arms the `forwarded-tcpip` queue
+    /// (remote forward `-R`): pass `Some(tx)` and `server_channel_open_-
+    /// forwarded_tcpip` delivers server-opened channels into it.
+    pub async fn dial_for_profile_with_queue(
+        profile: &ConnectionProfile,
+        db: app_db::Db,
+        vault: Arc<Vault>,
+        forward_queue: Option<
+            tokio::sync::mpsc::UnboundedSender<russh::Channel<russh::client::Msg>>,
+        >,
+    ) -> AppResult<Handle<SshHandler>> {
         if profile.protocol != connection_manager::profile::ProtocolType::Ssh {
             return Err(AppError::new(
                 ErrorCode::InvalidInput,
@@ -198,6 +254,7 @@ impl SshEngine {
             host: host.clone(),
             port,
             pinned_fingerprint: std::sync::Mutex::new(None),
+            forwarded: forward_queue,
         };
 
         let config = Self::client_config(&profile.timeouts);
@@ -215,101 +272,109 @@ impl SshEngine {
                 .map_err(|e| e.0)?;
 
         // Auth (profile username + auth config → vault secrets / agent).
-        let username = profile.username.as_str();
-        let auth = match &profile.auth {
-            AuthConfig::None => handle.authenticate_none(username).await.map_err(auth_err)?,
-            AuthConfig::KeyboardInteractive { password_secret_id } => {
-                let secret = vault.retrieve(password_secret_id)?;
-                let password = String::from_utf8_lossy(secret.expose_secret()).to_string();
-                authenticate_kbd_interactive(&mut handle, username, &password)
-                    .await
-                    .map_err(auth_err)?
-            }
-            AuthConfig::Agent => {
-                let mut agent = russh::keys::agent::client::AgentClient::connect_env()
-                    .await
-                    .map_err(|e| {
-                        AppError::new(
-                            ErrorCode::InvalidInput,
-                            format!("no ssh agent reachable: {e}"),
-                        )
-                    })?;
-                let identities = agent.request_identities().await.map_err(|e| {
+        authenticate(&mut handle, profile, &vault).await?;
+
+        Ok(handle)
+    }
+}
+
+/// Runs the profile's auth config against an established (host-key-verified)
+/// session. Shared by `dial_for_profile*` and the jump chain (P6-01).
+pub(crate) async fn authenticate(
+    handle: &mut Handle<SshHandler>,
+    profile: &ConnectionProfile,
+    vault: &Arc<Vault>,
+) -> AppResult<()> {
+    let username = profile.username.as_str();
+    let auth = match &profile.auth {
+        AuthConfig::None => handle.authenticate_none(username).await.map_err(auth_err)?,
+        AuthConfig::KeyboardInteractive { password_secret_id } => {
+            let secret = vault.retrieve(password_secret_id)?;
+            let password = String::from_utf8_lossy(secret.expose_secret()).to_string();
+            authenticate_kbd_interactive(handle, username, &password)
+                .await
+                .map_err(auth_err)?
+        }
+        AuthConfig::Agent => {
+            let mut agent = russh::keys::agent::client::AgentClient::connect_env()
+                .await
+                .map_err(|e| {
                     AppError::new(
                         ErrorCode::InvalidInput,
-                        format!("agent identity listing failed: {e}"),
+                        format!("no ssh agent reachable: {e}"),
                     )
                 })?;
-                if identities.is_empty() {
-                    return Err(AppError::new(
-                        ErrorCode::AuthFailed,
-                        "ssh agent holds no identities".to_string(),
-                    ));
-                }
-                let mut last = AppError::new(
+            let identities = agent.request_identities().await.map_err(|e| {
+                AppError::new(
+                    ErrorCode::InvalidInput,
+                    format!("agent identity listing failed: {e}"),
+                )
+            })?;
+            if identities.is_empty() {
+                return Err(AppError::new(
                     ErrorCode::AuthFailed,
-                    "ssh agent refused every identity".to_string(),
-                );
-                let mut ok = false;
-                for identity in identities {
-                    let key = identity.public_key().into_owned();
-                    match handle
-                        .authenticate_publickey_with(username, key, None, &mut agent)
-                        .await
-                    {
-                        Ok(russh::client::AuthResult::Success) => {
-                            ok = true;
-                            break;
-                        }
-                        Ok(russh::client::AuthResult::Failure { .. }) => continue,
-                        Err(e) => {
-                            last = AppError::new(
-                                ErrorCode::AuthFailed,
-                                format!("agent sign failed: {e}"),
-                            );
-                        }
+                    "ssh agent holds no identities".to_string(),
+                ));
+            }
+            let mut last = AppError::new(
+                ErrorCode::AuthFailed,
+                "ssh agent refused every identity".to_string(),
+            );
+            let mut ok = false;
+            for identity in identities {
+                let key = identity.public_key().into_owned();
+                match handle
+                    .authenticate_publickey_with(username, key, None, &mut agent)
+                    .await
+                {
+                    Ok(russh::client::AuthResult::Success) => {
+                        ok = true;
+                        break;
+                    }
+                    Ok(russh::client::AuthResult::Failure { .. }) => continue,
+                    Err(e) => {
+                        last =
+                            AppError::new(ErrorCode::AuthFailed, format!("agent sign failed: {e}"));
                     }
                 }
-                if !ok {
-                    return Err(last);
-                }
-                russh::client::AuthResult::Success
             }
-            AuthConfig::Password { secret_id } => {
-                let secret = vault.retrieve(secret_id)?;
-                let password = String::from_utf8_lossy(secret.expose_secret()).to_string();
-                handle
-                    .authenticate_password(username, &password)
-                    .await
-                    .map_err(auth_err)?
+            if !ok {
+                return Err(last);
             }
-            AuthConfig::Key {
-                private_key_secret_id,
-                passphrase_secret_id,
-            } => {
-                let key = crate::keys::load_from_vault(
-                    &vault,
-                    private_key_secret_id,
-                    passphrase_secret_id.as_deref(),
-                )
-                .map_err(|e| {
-                    AppError::new(ErrorCode::AuthFailed, format!("bad private key: {e}"))
-                })?;
-                let key = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), None);
-                handle
-                    .authenticate_publickey(username, key)
-                    .await
-                    .map_err(auth_err)?
-            }
-        };
-
-        match auth {
-            russh::client::AuthResult::Success => Ok(handle),
-            russh::client::AuthResult::Failure { .. } => Err(AppError::new(
-                ErrorCode::AuthFailed,
-                format!("authentication failed for '{}'", profile.id),
-            )),
+            russh::client::AuthResult::Success
         }
+        AuthConfig::Password { secret_id } => {
+            let secret = vault.retrieve(secret_id)?;
+            let password = String::from_utf8_lossy(secret.expose_secret()).to_string();
+            handle
+                .authenticate_password(username, &password)
+                .await
+                .map_err(auth_err)?
+        }
+        AuthConfig::Key {
+            private_key_secret_id,
+            passphrase_secret_id,
+        } => {
+            let key = crate::keys::load_from_vault(
+                vault,
+                private_key_secret_id,
+                passphrase_secret_id.as_deref(),
+            )
+            .map_err(|e| AppError::new(ErrorCode::AuthFailed, format!("bad private key: {e}")))?;
+            let key = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), None);
+            handle
+                .authenticate_publickey(username, key)
+                .await
+                .map_err(auth_err)?
+        }
+    };
+
+    match auth {
+        russh::client::AuthResult::Success => Ok(()),
+        russh::client::AuthResult::Failure { .. } => Err(AppError::new(
+            ErrorCode::AuthFailed,
+            format!("authentication failed for '{}'", profile.id),
+        )),
     }
 }
 

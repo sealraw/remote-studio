@@ -216,3 +216,16 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - **Fact pinned by test:** `into_inner_no_leftover` on the X.224 `TokioFramed` debug-asserts when the confirm read over-reads into TLS bytes (server pipelining); `session.rs` carries the leftover into `TokioFramed::new_with_leftover` after `mark_as_upgraded`.
 - **Date:** 2026-11-27.
 
+## D-033 — remote `-R` is served through a Handler `forwarded-tcpip` queue; russh 0.65 has no forward-polling API
+- **Context:** after `tcpip-forward` is accepted, OpenSSH opens `forwarded-tcpip` channels back to the client. russh 0.65.4 delivers these ONLY via `Handler::server_channel_open_forwarded_tcpip` (client/encrypted.rs:947; default impl accepts-and-drops) — there is no `Handle::next_forwarded_channel` or channel iterator.
+- **Selected:** `SshHandler` carries `forwarded: Option<UnboundedSender<Channel<Msg>>>`; the override accepts (reply ok) then queues. `dial_for_profile_with_queue(profile, db, vault, Some(tx))` arms the queue BEFORE connect (channels can arrive any time after auth); `open_remote_forward(profile, …)` does its own fresh dial with the queue armed, sends the real `tcpip-forward` global request, and returns `RemoteForward { bound_address, bound_port, accepted, handle }`. `stop(self)` sends the real `cancel-tcpip-forward` through the owning handle; `spawn_pump(&mut self)` swaps the receiver out (`std::mem::replace`) so the pump task owns the drain while the handle stays callable for stop, and dials a FRESH local TCP per accepted channel (tokio `TcpStream` has no `try_clone`).
+- **Rejected:** keeping a single parked session's handle and polling for forwarded channels (API does not exist); a select-loop in the handler writing straight to targets (targets must be chosen by the caller, not baked into the handler).
+- **Fact pinned by test:** `remote_forward_roundtrip_then_cancel_stops_accepting` — real sshd binds port 0, server reports the real port, HTTP GET crosses the tunnel to an in-test HTTP server, and after `stop()` new connections to the bound port are refused.
+- **Date:** 2026-11-28.
+
+## D-034 — jump chains apply D-021 PER HOP; a hop's first sighting through the tunnel pends the whole chain
+- **Context:** `connect_via_chain(db, vault, target, hops)` dials hop-1 as plain TCP, then hop N+1 via `channel_open_direct_tcpip` through the previous hop's handle + `client::connect_stream`. Each hop is a distinct SSH server with its own host key.
+- **Selected:** every hop verifies with ITS OWN profile's policy (D-021) against the host:port AS DIALED AT THAT HOP; the verifier/auth sequence is the shared `authenticate()` path. A hop-2 first sighting (key seen for the first time THROUGH the tunnel) produces `HostKeyRejected` for the chain — the caller confirms (known_hosts UI) and re-runs; the second run accepts. This matches OpenSSH `ProxyJump` behavior (each hop is a normal ssh connection with its own known_hosts entry) and keeps TOFU legible per hop.
+- **Rejected:** a single chain-wide policy keyed on the target host (masks per-hop identity); skipping verification for in-tunnel hops (defeats TOFU exactly where MITM is easiest).
+- **Fact pinned by test:** `jump_chain_reaches_target_through_two_hops` — two chained real sshd instances; hop-2 pend → confirm → rerun → end-to-end shell channel through the chain.
+- **Date:** 2026-11-28.

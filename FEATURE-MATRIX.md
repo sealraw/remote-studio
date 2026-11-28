@@ -16,9 +16,9 @@ Rule: VERIFIED requires runtime evidence recorded in AGENT-LOG; TESTED requires 
 | 9 | Interactive PTY terminal | TESTED | P2-03 ssh-terminal: `TerminalSession` over russh session channel — request_pty(xterm-256color) + request_shell; PTY echo e2e vs real sshd green (`pty_session_renders_remote_output`); resize → window_change e2e green |
 | 10 | ANSI/UTF-8 terminal rendering | TESTED | P2-03 terminal-renderer: vte 0.13 state machine → cell grid; SGR (16/256/RGB), cursor ops, ED/EL/ICH/DCH/ECH/IL/DL, C0 controls, wrap, UTF-8; 15 unit tests green; Emulator holds parser state across chunked reads (tested) |
 | 11 | Scrollback / alt-screen / colors | PARTIAL | P2-03: scrollback ring (scroll into ring on LF at bottom, tested) + colors DONE; alt-screen NOT STARTED (P2-04+ follow-up, listed in plan non-goals) |
-| 12 | Local/remote/dynamic port forwarding | PLANNED | Phase 6 |
-| 13 | SOCKS5 over SSH | PLANNED | Phase 6 |
-| 14 | Jump hosts / ProxyJump | PLANNED | Phase 6 |
+| 12 | Local/remote/dynamic port forwarding | TESTED | P6-01: local `-L` was P2-06; remote `-R` `ssh_engine::forward::open_remote_forward` — fresh dial with forwarded-tcpip queue armed, real `tcpip-forward`/`cancel-tcpip-forward` (D-033), HTTP GET roundtrip e2e vs real sshd + cancel-refuses-connect; dynamic `-D` = SOCKS5 (row 13) |
+| 13 | SOCKS5 over SSH | TESTED | P6-01: `ssh_engine::forward::open_dynamic_forward` — RFC 1928 server (NO_AUTH + CONNECT; BIND/UDP → 0x07, bad version closes, ATYP v4/domain/v6); e2e vs real sshd: HTTP GET through SOCKS5 → direct-tcpip → echo; rejection cases tested |
+| 14 | Jump hosts / ProxyJump | TESTED | P6-01: `ssh_engine::jump::connect_via_chain` — hop N+1 dialed via `channel_open_direct_tcpip` through previous handle + `connect_stream`; per-hop D-021 TOFU verified e2e vs two chained real sshd instances (hop-2 first sighting through tunnel pends chain → confirm → accept, D-034) |
 | 15 | Keepalive, compression, cipher prefs | PLANNED | Phase 2 (settings-backed) |
 | 16 | SFTP file browsing | PLANNED | Phase 3 |
 | 17 | SFTP upload/download | PLANNED | Phase 3 |

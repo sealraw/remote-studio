@@ -4,6 +4,23 @@ Work log of the autonomous execution agent. Commands, evidence, problems, remain
 
 ---
 
+## A-26 — 2026-11-28 — P6-01: extended forwarding (dynamic SOCKS5 `-D`, remote `-R`, jump chain `-J`)
+
+**Delivered (crates/ssh-engine):**
+- `src/forward.rs` (+399): `open_dynamic_forward` — RFC 1928 SOCKS5 (NO_AUTH + CONNECT; BIND/UDP → 0x07; bad version → silent close; ATYP v4/domain/v6); `socks5_serve` per-accept tasks; `open_remote_forward` — fresh `dial_for_profile_with_queue` + real `tcpip-forward`; `RemoteForward { bound_address, bound_port, accepted, handle }` + `stop()` (real `cancel-tcpip-forward`) + `spawn_pump(&mut self)` (receiver split via `std::mem::replace`, fresh local TCP per channel — tokio `TcpStream` has no `try_clone`).
+- `src/engine.rs`: `SshHandler.forwarded: Option<UnboundedSender<Channel>>` + `server_channel_open_forwarded_tcpip` override (accept + queue; D-033 — russh 0.65.4 has NO forward-polling API, encrypted.rs:947 default accepts-and-drops); `dial_for_profile_with_queue` arms before connect; auth factored to `authenticate()`; `client_config` pub(crate).
+- `src/jump.rs` (new): `connect_via_chain(db, vault, target, hops)` — hop-1 plain TCP, hop N+1 `channel_open_direct_tcpip` through previous handle + `connect_stream`; per-hop verifier+auth (D-034/D-021); `check_ssh` guard.
+
+**Test evidence (real sshd fixtures, D-016):**
+- `cargo test -p ssh-engine --test sshd_forwarding`: **4 passed / 0 failed** (6.5s): SOCKS5 HTTP GET roundtrip; SOCKS5 rejects (0xFF no-auth-match / 0x07 BIND / v4 silent close — fresh connection per RFC 1928 close semantics); `-R` roundtrip (sshd binds :0, reports real port, GET crosses tunnel, `stop()` → connect refused); 2-hop jump chain (hop-2 TOFU pend → confirm → rerun accept).
+- `sshd_integration`: **12 passed / 0 failed** (unchanged); `cargo test --workspace`: **all 43 suites 0 failed** (~202 assertions incl. doc-tests); fmt clean; clippy `-D warnings` exit 0.
+
+**Defects found & fixed during this milestone:**
+1. RFC 1928 requires the server to CLOSE after `0xFF` no-acceptable-methods — the reject test initially reused the same socket for a second greeting (`early eof` panic): engine behavior correct, test split scenario (b) onto a fresh connection.
+2. `-R` test initially dialed fresh without TOFU confirm → `HostKeyRejected trust-pending`; test now confirms + retries (same accept mechanism as direct dial). Second session reuses the shared confirmed known_hosts (plain dial connects first attempt — `connect_parked`'s pend assert would be wrong there).
+
+**Gotchas:** fixture sshd leaks accumulate when test runs time out (killed 806 stale + 16 fresh leaked fixtures; `rm -rf /tmp/.tmp*`); fixture calls `sudo -n sshd` internally so the TEST binary itself runs fine unprivileged.
+
 ## A-01 — 2026-11-26 — Environment inspection (P0-01)
 
 **Commands executed (real):**

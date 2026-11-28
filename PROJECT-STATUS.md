@@ -1,6 +1,6 @@
 # PROJECT-STATUS — Remote Studio
 
-_Last updated: 2026-11-26. This file is synchronized with actual repository state; statuses without evidence are marked accordingly._
+_Last updated: 2026-11-28. This file is synchronized with actual repository state; statuses without evidence are marked accordingly._
 
 ## Overall
 
@@ -12,7 +12,7 @@ _Last updated: 2026-11-26. This file is synchronized with actual repository stat
 | 3 — SFTP | **DONE** (P3-01…P3-05) |
 | 4 — VNC | **DONE** (P4-01…P4-05) |
 | 5 — RDP | IN PROGRESS (P5-01 engine DONE; P5-02 compositor+input DONE; P5-03 bridge+viewer DONE; real-host evidence blocked on Windows host) |
-| 6 — Network tools | PLANNED |
+| 6 — Network tools | IN PROGRESS (P6-01 extended forwarding DONE — dynamic SOCKS5 `-D`, remote `-R`, jump chain `-J`; M16 tunnel-manager next) |
 | 7 — Monitoring & Automation | PLANNED |
 | 8 — Advanced Settings | PLANNED |
 | 9 — Optimization | PLANNED |
@@ -66,5 +66,7 @@ M12 — P5-02 framebuffer + input **DONE**: `SessionStage` (ActiveStage+DecodedI
 M13 — P5-03 bridge + Kotlin RdpViewer **DONE**: `RdpService` dispatch (engine registry, D-019/D-029), `RdpTofuStore` over known_hosts (rdp-tls-spki, unconfirmed first sighting + explicit-confirm reconnect, D-031), 8 JNI exports rdpConnect/Frame/Size/Pointer/Key/Cut/Close/Sessions (APK nm 44 `Core_`, 8 `Core_rdp`), Kotlin `RdpViewer` + `RdpScreen` route (Android keycodes D-030, Unicode text path); host tests 3/3 (dispatch honesty, TOFU end-to-end vs real rustls TLS server, unmapped keycodes) (A-25).
 
 M14 — Phase 5 close-out **NEXT**: real Windows host integration evidence remains the recorded blocker (capability matrix Unverified); P5-04 cliprdr text exchange DONE at codec level (8 engine tests, D-032); remaining scope: Phase 6 (network tools) planning per IMPLEMENTATION-PLAN.
+
+M15 — P6-01 extended forwarding **DONE**: `ssh_engine::forward::open_dynamic_forward` (RFC 1928 SOCKS5: NO_AUTH + CONNECT only, BIND/UDP → 0x07, bad version closes, ATYP v4/domain/v6), `open_remote_forward` (fresh dial with `forwarded-tcpip` queue armed → real `tcpip_forward`; `RemoteForward::stop` sends real `cancel_tcpip_forward`; `spawn_pump` dials fresh local TCP per accepted channel), `jump::connect_via_chain` (hop N+1 via `channel_open_direct_tcpip` + `connect_stream`, per-hop D-021 TOFU, D-033/D-034); sshd suite 4/4 (sshd_integration 12/12 unchanged) (A-26).
 
 M11 — P4-05 bridge + Kotlin viewer **DONE**: `VncEngine` ProtocolEngine dispatch + `VncService` singleton (D-026); 8 JNI exports vncConnect/Frame/Size/Pointer/Key/Cut/Close/Sessions; Kotlin `VncViewer` (Bitmap RGBA render, pinch/pan/tap/trackpad, keysym table) + `VncScreen` route; 2 vnc_service tests; workspace 256 passed (A-22).

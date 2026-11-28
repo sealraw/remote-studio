@@ -1,5 +1,12 @@
 # CHANGELOG — Remote Studio
 
+## 2026-11-28 — Phase 6 P6-01: extended forwarding — dynamic SOCKS5 (`-D`), remote (`-R`), jump chain (`-J`)
+- `ssh-engine/src/forward.rs`: `open_dynamic_forward(handle, local_port)` — RFC 1928 SOCKS5 server on a local listener: NO_AUTH + CONNECT only (BIND/UDP ASSOC → reply 0x07 CMD_NOT_SUPPORTED; wrong version → close with no reply; ATYP ipv4/domain/ipv6); each CONNECT resolves via the real `direct-tcpip` channel and pumps both directions.
+- `open_remote_forward(profile, db, vault, bind_address, bind_port)` — fresh dial with the `forwarded-tcpip` queue armed from the start (D-033), real `tcpip-forward` global request, server-reported bound port surfaced; `RemoteForward::stop` sends the real `cancel-tcpip-forward`; `spawn_pump` dials a fresh local TCP per accepted channel and pumps both directions.
+- `ssh-engine/src/jump.rs`: `connect_via_chain` — hop-1 plain TCP, hop N+1 via `channel_open_direct_tcpip` through the previous handle + `client::connect_stream`; per-hop verifier + auth from each hop's profile (D-034, D-021).
+- Engine: `SshHandler` override `server_channel_open_forwarded_tcpip` (accept + queue), `dial_for_profile_with_queue`, shared `authenticate()`.
+- Tests: `tests/sshd_forwarding.rs` (4 e2e tests vs REAL sshd, D-016 fixture): SOCKS5 HTTP GET roundtrip; SOCKS5 rejects username/password offer (0xFF), BIND (0x07), version-4 close; remote forward HTTP GET roundtrip + cancel-refuses-connect; two-hop jump chain with mid-test TOFU pend/confirm on hop 2. sshd_integration 12/12 unchanged; workspace green.
+
 ## 2026-11-27 — Phase 5 P5-04: RDP clipboard (cliprdr text exchange)
 - `rdp-engine/src/cliprdr.rs`: `ClipTextBackend` implements the REAL `ironrdp_cliprdr` backend (temporary_directory/caps/on_ready/on_request_format_list/on_remote_copy/on_format_data_request/on_format_data_response + file/lock no-ops) over `ClipTextState` (atomics + `Mutex<String>` shared by `Arc` — D-032 non-reentrant flag-driven drain); `CF_UNICODETEXT`, 1 MiB cap, UTF-16LE+CRLF+NUL wire shape with LF normalization; 8 codec-level unit tests (MonitorReady handshake, 3-PDU init batch, format-list ack + sequence bump, paste response/error, submit roundtrip, oversize reject, constant id).
 - Attach: `ConnectorConfig.cliprdr: Option<ClipTextHandle>` → `session.rs` attaches `CliprdrClient` via `attach_static_channel` BEFORE `connect_begin` (GCC advertises the channel); opt-in (absent = P5-03 behavior).

@@ -9,6 +9,7 @@
 pub mod engine;
 pub mod forward;
 pub mod hostkey;
+pub mod jump;
 pub mod keys;
 pub mod keys_err;
 pub mod sshd_fixture;
