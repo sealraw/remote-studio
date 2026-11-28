@@ -1,0 +1,14 @@
+[package]
+name = "telnet-engine"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+app-errors = { path = "../app-errors" }
+connection-manager = { path = "../connection-manager" }
+terminal-renderer = { path = "../terminal-renderer" }
+tokio = { workspace = true, features = ["net", "rt", "macros", "io-util", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["full"] }

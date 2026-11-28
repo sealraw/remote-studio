@@ -4,6 +4,26 @@ Work log of the autonomous execution agent. Commands, evidence, problems, remain
 
 ---
 
+## A-29 — 2026-11-29 — P6-04: telnet-engine (RFC 854/855 honest NVT client) + serial decision gate (D-038)
+
+**Delivered:**
+- `crates/telnet-engine` (new crate; deps `app-errors`, `connection-manager` [session ids], `terminal-renderer`, `tokio`). Real protocol state machine, no mocks — all wire behavior proven against genuine peers.
+- `src/lib.rs`:
+  - `NvtParser` (pure FSM, unit-testable): states Data/AfterIac/AfterCmd(opt)/InSb/InSbIac; `IAC IAC` → literal 0xFF both directions; every DO/WILL answered with the exact 3-byte `IAC cmd opt` reply (default WONT/DONT; DO for SGA 3, NAWS 31, TTYPE 24; peer WILL ECHO → DONT 1 — rendering is local, a real pty echoes); SB…SE buffered whole and dropped from the data stream; unterminated SB never leaks; `naws_bytes(w,h)` builds `IAC SB NAWS 0 w 0 h IAC SE` with 0xFF-doubled size bytes; `ttype_bytes` for the TTYPE IS reply.
+  - `NvtSession`: `connect(addr, timeout)` → typed `ConnectFailed` on refuse/timeout; pump task `select` loop; commands `Input` (wire-escaped), `Resize` (NAWS when negotiated), `Close`; events `Data(Vec<u8>)`/`Closed`; rendered text via `terminal-renderer::Screen` + `text_lines()` (SSH-terminal snapshot shape); `naws_supported()` reflects real negotiation.
+- `tests/telnet_wire.rs`: 6 wire tests vs REAL busybox `telnetd -l /bin/sh -p <ephemeral> -b 127.0.0.1 -F` fixture (kill-on-drop) + hand-driven RFC 854 TCP peers: full negotiation + real shell command roundtrip; `cat -A` shows `M-^?` proving client-doubled IAC arrives as ONE 0xFF at the peer; exact reply bytes for DO 1/WILL 3/WILL 31; exact NAWS subneg bytes for Resize(120,40); refused dial → ConnectFailed; peer EOF → `Closed`; A/0xFF/B + SB(99)+C+SE + D → `AB`+0xFF rendered, C withheld, D renders.
+
+**Evidence:**
+- `cargo test -p telnet-engine --jobs 1` → **6 passed; 0 failed** (3 consecutive runs, stable).
+- Android pty probe (serial gate): `openpty` → `undefined symbol` link error on aarch64-linux-android; `posix_openpt(O_RDWR|O_NOCTTY)`+`grantpt`+`unlockpt`+`ptsname_r`(extern "C" decl)+`tcgetattr`+`cfsetispeed/cfsetospeed(B115200)`+`tcsetattr` → links clean, all `U …@LIBC` in the ELF (D-038).
+- Host serial reality: `/dev/ttyS0` `root:dialout 660`, app user not in dialout → open = EACCES (honest); `lsusb` shows no USB-serial device → end-to-end serial impossible in Phase 6 (D-038 defers to Phase 7).
+
+**Problems:**
+- telnetd binds port 0 as a literal port (no ephemeral support) → fixture binds ephemeral itself, drops the listener, then spawns telnetd on that port with a ≤5 s connect poll.
+- First draft refused peer WILL NAWS (DONT 31) which made `Resize` send NAWS before the peer enabled it — root-caused via the reply-byte test (got `[255,254,31]`), fixed to accept WILL SGA/NAWS; remote ECHO stays refused by design.
+
+---
+
 ## A-28 — 2026-11-29 — P6-03: net-diagnostics (ICMP/mDNS/scan/DNS/TLS) + JNI + DiagnosticsScreen
 
 **Delivered:**

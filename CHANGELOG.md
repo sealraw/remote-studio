@@ -1,5 +1,13 @@
 # CHANGELOG — Remote Studio
 
+## 2026-11-29 — Phase 6 P6-04: telnet RFC 854/855 honest NVT client + serial decision gate (D-038)
+- New crate `crates/telnet-engine` — REAL protocol implementation, no mocks:
+  - `NvtParser`: pure RFC 854 FSM — data/IAC states, `IAC IAC`→literal 0xFF in both directions, WILL/WONT/DO/DONT answered explicitly (WONT/DONT default; DO for SGA(3)/NAWS(31)/TTYPE(24); peer WILL ECHO refused with DONT — we render locally), SB…SE buffered whole; an unterminated SB never leaks into the NVT stream; NAWS subnegotiation parsed (16-bit BE words, IAC-doubled).
+  - `NvtSession`: tokio pump task (select over commands + reads), `Input` wire-escaped on send, `Resize(w,h)` → `IAC SB NAWS 0 w 0 h IAC SE` with 0xFF bytes doubled, `Close`, events `Data`/`Closed`; rendered view reuses `terminal-renderer::Screen::text_lines` (same snapshot shape as the SSH terminal).
+  - Honest errors: refused dial/timeout → `ErrorCode::ConnectFailed`; peer close → `NvtEvent::Closed`.
+- 6 wire tests (`tests/telnet_wire.rs`) against a REAL busybox `telnetd -l /bin/sh` fixture (protocol peer, same philosophy as the sshd fixture) plus hand-driven RFC 854 TCP peers: shell echo roundtrip, `cat -A` proves a doubled IAC arrives as ONE 0xFF at the peer (M-^?), exact 3-byte reply sequences, exact NAWS subneg bytes, typed ConnectFailed, Closed on EOF, SB-payload withholding.
+- Serial console: decision D-038 — DEFERRED to Phase 7. Probed facts pinned: `libc::openpty` does not link on bionic; `posix_openpt`+`grantpt`+`unlockpt`+`ptsname_r`+termios(B115200) chain links clean on aarch64-linux-android (`ptsname_r` needs an `extern "C"` decl); host `/dev/ttyS0` honest EACCES (no dialout group), no USB-serial hardware → no end-to-end test possible in Phase 6.
+
 ## 2026-11-29 — Phase 6 P6-03: net-diagnostics — honest ICMP ping/traceroute, mDNS, bounded port scan, DNS + TLS inspect
 - New crate `crates/net-diagnostics` (6 modules, all REAL probes — failures typed, never fabricated):
   - `icmp`: unprivileged SOCK_DGRAM ICMP (`ping_group_range`-gated). Kernel REWRITES the echo id with the socket's local port on dgram ICMP sockets, so the id is taken from `bind(("0.0.0.0",0))` + `getsockname` — a pid-based id sees 0 replies (root-caused live). Traceroute reuses the same socket with per-hop `IP_TTL`, classifying Time Exceeded (type 11), Destination Unreachable (type 3, code surfaced) and Echo Reply. No `ping_group_range` → `AppError::PermissionDenied` with the sysctl remediation hint; NO raw-socket or ping-binary fallback. E2E-verified live: `ping_group_range` widened → 3/3 loopback replies + 1-hop traceroute; restored to `1 0` after.

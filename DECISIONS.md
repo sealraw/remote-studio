@@ -251,3 +251,13 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - **Rejected:** accepting self-signed silently; reporting only a boolean (no evidence = guessing); trusting system trust store implicitly on Android (bundle varies by device).
 - **Fact pinned by test:** real rustls server with a self-signed cert — Strict → ConnectFailed; TrustFirst → `verified:false` + correct CN/fingerprint/validity facts.
 - **Date:** 2026-11-29.
+
+## D-038 — Serial console is deferred to Phase 7; the pty/termios call chain is pinned now
+- **Context:** Phase 6 roadmap lists "mosh/telnet/serial decisions". A real serial console needs (a) a pty/termios plumbing that links on bionic and (b) an actual device. Both halves were probed, not assumed.
+- **Facts (probed):**
+  - `libc::openpty` does NOT exist for the android target (link: `undefined symbol: openpty`, NDK r27 aarch64-linux-android). glibc host links it fine.
+  - The `posix_openpt(O_RDWR|O_NOCTTY)` → `grantpt` → `unlockpt` → `ptsname_r` → `tcgetattr` → `cfsetispeed/cfsetospeed(B115200)` → `tcsetattr` chain COMPILES AND LINKS on aarch64-linux-android (all resolve to `U …@LIBC` in the ELF). `ptsname_r` must be declared `extern "C"` (absent from libc 0.2.191's linux/android bindings).
+  - Host reality: `/dev/ttyS0` exists but is `root:dialout 660` and the app user has no dialout group → honest `EACCES`/`PermissionDenied`. No `/dev/ttyUSB*`/`/dev/ttyACM*` devices and no USB-serial hardware is attached to the test host.
+- **Selected:** defer the serial console to Phase 7 (USB host plumbing is a prerequisite that Phase 6 cannot test end-to-end). The proven bionic call chain and the `extern "C"` `ptsname_r` declaration are recorded here so Phase 7 starts from facts, not a fresh probe.
+- **Rejected:** shipping a serial feature that can only ever return PermissionDenied on every reachable device (dishonest "TESTED" matrix row); emulating a serial device over a pty and calling it serial (mock-tier lie).
+- **Date:** 2026-11-29.

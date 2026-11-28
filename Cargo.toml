@@ -22,6 +22,7 @@ members = [
     "crates/rdp-engine",
     "crates/tunnel-manager",
     "crates/net-diagnostics",
+    "crates/telnet-engine",
 ]
 
 [workspace.package]
