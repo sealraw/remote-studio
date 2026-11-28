@@ -76,6 +76,13 @@ object Core {
     external fun rdpClose(sessionId: String)
     external fun rdpSessions(): String?
 
+    // Tunnel rules + one-shot open/close (P6-02)
+    external fun tunnelRules(profileId: String): String?
+    external fun tunnelRuleSave(bodyJson: String): String?
+    external fun tunnelRuleDelete(id: Long)
+    external fun tunnelOpen(profileId: String): String?
+    external fun tunnelCloseAll()
+
     /** Initializes the core runtime against the app-private data dir. */
     fun init(dataDir: String) {
         val handle = nativeInit(dataDir)

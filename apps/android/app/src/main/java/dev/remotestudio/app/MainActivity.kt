@@ -71,6 +71,7 @@ private sealed interface Screen {
     data class Terminal(val sessionId: String) : Screen
     data class Vnc(val profileId: String) : Screen
     data class Rdp(val profileId: String) : Screen
+    data class Tunnels(val profileId: String) : Screen
 }
 
 @Composable
@@ -95,6 +96,7 @@ private fun AppRoot() {
                 onOpen = { sid -> screen = Screen.Terminal(sid) },
                 onOpenVnc = { pid -> screen = Screen.Vnc(pid) },
                 onOpenRdp = { pid -> screen = Screen.Rdp(pid) },
+                onTunnels = { pid -> screen = Screen.Tunnels(pid) },
                 onKnownHosts = { screen = Screen.KnownHosts },
                 onBack = { screen = Screen.Home },
             )
@@ -110,6 +112,10 @@ private fun AppRoot() {
             is Screen.Rdp -> RdpScreen(
                 profileId = s.profileId,
                 onClose = { screen = Screen.Home },
+            )
+            is Screen.Tunnels -> TunnelsScreen(
+                profileId = s.profileId,
+                onClose = { screen = Screen.Profiles },
             )
         }
         else -> Text("core error: vault status $vaultStatus")
@@ -180,6 +186,7 @@ private fun ProfilesScreen(
     onOpen: (String) -> Unit,
     onOpenVnc: (String) -> Unit,
     onOpenRdp: (String) -> Unit,
+    onTunnels: (String) -> Unit,
     onKnownHosts: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -231,6 +238,9 @@ private fun ProfilesScreen(
                         }
                     }
             }) { Text("${p.name} — ${p.protocol} ${p.host}:${p.port}") }
+            if (p.protocol == "ssh") {
+                OutlinedButton(onClick = { onTunnels(p.id) }) { Text("Tunnels…") }
+            }
         }
         Text("New host (password auth)", style = MaterialTheme.typography.titleMedium)
         OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") })
@@ -610,5 +620,190 @@ private fun RdpScreen(profileId: String, onClose: () -> Unit) {
             }
         }
         Text("frames tick $tick", style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+/** Data row for one tunnel rule as surfaced by `tunnelRules`. */
+private data class TunnelRuleRow(
+    val id: Long,
+    val profileId: String,
+    val kind: String,
+    val bindAddress: String,
+    val bindPort: Int,
+    val targetHost: String,
+    val targetPort: Int,
+    val enabled: Boolean,
+)
+
+/** One opened tunnel from `tunnelOpen`. */
+private data class LiveTunnelRow(val ruleId: Long, val boundPort: Int)
+
+private fun parseRules(json: String?): List<TunnelRuleRow> {
+    if (json == null) return emptyList()
+    return runCatching {
+        val arr = org.json.JSONArray(json)
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            TunnelRuleRow(
+                id = o.getLong("id"),
+                profileId = o.getString("profileId"),
+                kind = o.getString("kind"),
+                bindAddress = o.optString("bindAddress", "127.0.0.1"),
+                bindPort = o.optInt("bindPort", 0),
+                targetHost = o.optString("targetHost", ""),
+                targetPort = o.optInt("targetPort", 0),
+                enabled = o.optBoolean("enabled", true),
+            )
+        }
+    }.getOrElse { emptyList() }
+}
+
+private fun parseLive(json: String?): List<LiveTunnelRow> {
+    if (json == null) return emptyList()
+    return runCatching {
+        val arr = org.json.JSONArray(json)
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            LiveTunnelRow(o.getLong("ruleId"), o.getInt("boundPort"))
+        }
+    }.getOrElse { emptyList() }
+}
+
+@Composable
+private fun TunnelsScreen(profileId: String, onClose: () -> Unit) {
+    var rules by remember { mutableStateOf(listOf<TunnelRuleRow>()) }
+    var live by remember { mutableStateOf(listOf<LiveTunnelRow>()) }
+    var kind by remember { mutableStateOf("local") }
+    var bindAddress by remember { mutableStateOf("127.0.0.1") }
+    var bindPort by remember { mutableStateOf("0") }
+    var targetHost by remember { mutableStateOf("") }
+    var targetPort by remember { mutableStateOf("") }
+    var enabled by remember { mutableStateOf(true) }
+    var editingId by remember { mutableStateOf<Long?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun reload() {
+        rules = parseRules(runCatching { Core.tunnelRules(profileId) }.getOrNull())
+    }
+    LaunchedEffect(Unit) { reload() }
+
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Tunnels", style = MaterialTheme.typography.titleLarge)
+            OutlinedButton(onClick = onClose) { Text("Back") }
+        }
+        rules.forEach { r ->
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "#${r.id} ${r.kind} ${r.bindAddress}:${if (r.bindPort == 0) "*" else r.bindPort}" +
+                        (if (r.kind != "dynamic") " → ${r.targetHost}:${r.targetPort}" else " (SOCKS5)") +
+                        if (r.enabled) "" else " (disabled)",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        editingId = r.id
+                        kind = r.kind
+                        bindAddress = r.bindAddress
+                        bindPort = r.bindPort.toString()
+                        targetHost = r.targetHost
+                        targetPort = r.targetPort.toString()
+                        enabled = r.enabled
+                    }) { Text("Edit") }
+                    OutlinedButton(onClick = {
+                        runCatching { Core.tunnelRuleDelete(r.id) }
+                            .onFailure { error = it.message }
+                        reload()
+                    }) { Text("Delete") }
+                }
+            }
+        }
+        if (rules.isEmpty()) Text("No rules yet.", style = MaterialTheme.typography.bodySmall)
+
+        Text(
+            if (editingId == null) "New rule" else "Edit rule #${editingId}",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("local", "remote", "dynamic").forEach { k ->
+                OutlinedButton(
+                    onClick = { kind = k },
+                    colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+                        contentColor = if (kind == k) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    ),
+                ) { Text(k) }
+            }
+        }
+        if (kind != "dynamic") {
+            OutlinedTextField(value = targetHost, onValueChange = { targetHost = it }, label = { Text("Target host") })
+            OutlinedTextField(value = targetPort, onValueChange = { targetPort = it }, label = { Text("Target port") })
+        } else {
+            Text("Dynamic = local SOCKS5 proxy through the SSH session.", style = MaterialTheme.typography.bodySmall)
+        }
+        OutlinedTextField(value = bindAddress, onValueChange = { bindAddress = it }, label = { Text("Bind address") })
+        OutlinedTextField(value = bindPort, onValueChange = { bindPort = it }, label = { Text("Bind port (0 = auto)") })
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            androidx.compose.material3.Switch(checked = enabled, onCheckedChange = { enabled = it })
+            Text("Enabled", modifier = Modifier.padding(start = 8.dp))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                val body = org.json.JSONObject()
+                    .put("profileId", profileId)
+                    .put("kind", kind)
+                    .put("bindAddress", bindAddress)
+                    .put("bindPort", bindPort.toIntOrNull() ?: 0)
+                    .put("targetHost", targetHost)
+                    .put("targetPort", targetPort.toIntOrNull() ?: 0)
+                    .put("enabled", enabled)
+                if (editingId != null) body.put("id", editingId)
+                runCatching { Core.tunnelRuleSave(body.toString()) }
+                    .onSuccess {
+                        error = null
+                        editingId = null
+                        targetHost = ""
+                        targetPort = ""
+                        bindPort = "0"
+                        reload()
+                    }
+                    .onFailure { error = it.message }
+            }) { Text("Save rule") }
+            if (editingId != null) {
+                OutlinedButton(onClick = {
+                    editingId = null
+                    targetHost = ""
+                    targetPort = ""
+                }) { Text("Cancel") }
+            }
+        }
+
+        Text("Live tunnels", style = MaterialTheme.typography.titleMedium)
+        if (live.isEmpty()) Text("Not opened.", style = MaterialTheme.typography.bodySmall)
+        live.forEach { l ->
+            Text("rule #${l.ruleId} listening on port ${l.boundPort}", style = MaterialTheme.typography.bodyMedium)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                runCatching { Core.tunnelOpen(profileId) }
+                    .onSuccess { json ->
+                        live = parseLive(json)
+                        error = null
+                        reload()
+                    }
+                    .onFailure { error = it.message }
+            }) { Text("Open now") }
+            OutlinedButton(onClick = {
+                runCatching { Core.tunnelCloseAll() }
+                    .onSuccess {
+                        live = emptyList()
+                        error = null
+                    }
+                    .onFailure { error = it.message }
+            }) { Text("Close all") }
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }

@@ -12,7 +12,7 @@ _Last updated: 2026-11-28. This file is synchronized with actual repository stat
 | 3 — SFTP | **DONE** (P3-01…P3-05) |
 | 4 — VNC | **DONE** (P4-01…P4-05) |
 | 5 — RDP | IN PROGRESS (P5-01 engine DONE; P5-02 compositor+input DONE; P5-03 bridge+viewer DONE; real-host evidence blocked on Windows host) |
-| 6 — Network tools | IN PROGRESS (P6-01 extended forwarding DONE — dynamic SOCKS5 `-D`, remote `-R`, jump chain `-J`; M16 tunnel-manager next) |
+| 6 — Network tools | IN PROGRESS (P6-01 extended forwarding DONE; P6-02 tunnel-manager DONE — rule CRUD migration 0004, lifecycle manager, autosave resolved ports, JNI + Kotlin screen) |
 | 7 — Monitoring & Automation | PLANNED |
 | 8 — Advanced Settings | PLANNED |
 | 9 — Optimization | PLANNED |
@@ -68,5 +68,5 @@ M13 — P5-03 bridge + Kotlin RdpViewer **DONE**: `RdpService` dispatch (engine 
 M14 — Phase 5 close-out **NEXT**: real Windows host integration evidence remains the recorded blocker (capability matrix Unverified); P5-04 cliprdr text exchange DONE at codec level (8 engine tests, D-032); remaining scope: Phase 6 (network tools) planning per IMPLEMENTATION-PLAN.
 
 M15 — P6-01 extended forwarding **DONE**: `ssh_engine::forward::open_dynamic_forward` (RFC 1928 SOCKS5: NO_AUTH + CONNECT only, BIND/UDP → 0x07, bad version closes, ATYP v4/domain/v6), `open_remote_forward` (fresh dial with `forwarded-tcpip` queue armed → real `tcpip_forward`; `RemoteForward::stop` sends real `cancel_tcpip_forward`; `spawn_pump` dials fresh local TCP per accepted channel), `jump::connect_via_chain` (hop N+1 via `channel_open_direct_tcpip` + `connect_stream`, per-hop D-021 TOFU, D-033/D-034); sshd suite 4/4 (sshd_integration 12/12 unchanged) (A-26).
+M16 — P6-02 tunnel-manager **DONE**: new crate `crates/tunnel-manager` (lifecycle only; all SQL in app-db per repo convention) — `TunnelManager` over `TunnelRulesRepo` (migration 0004 `tunnel_rules`), `open_for_handle` consumes the engine's parked SSH session for local/dynamic rules (first enabled rule takes the by-value russh `Handle`, autosaves engine-reported bind port when rule stored `bind_port = 0`), `open_remote_for_profile` fresh-dials remote `-R` rules (D-033) with pump only when target host+port set, `close_all` idempotent via shared `Arc<ForwardCell>`; runtime wiring `Runtime::tunnels()`; 5 JNI exports `tunnelRules/RuleSave/RuleDelete/Open/CloseAll` (nm-verified 5 `Core_tunnel*` per ABI, arm64+armv7 packaged); Kotlin `TunnelsScreen` (rule list, add/edit with kind selector local/remote/dynamic + bind/target fields + enable switch, delete, Open now → bound-port list, Close all) + `Screen.Tunnels` route; tunnel-manager tests 5/5 vs real sshd fixture (CRUD persistence incl. migration, autosave-on-open, listener echo round-trip through the tunnel, failed connect leaves rule unresolved) (A-27).
 
-M11 — P4-05 bridge + Kotlin viewer **DONE**: `VncEngine` ProtocolEngine dispatch + `VncService` singleton (D-026); 8 JNI exports vncConnect/Frame/Size/Pointer/Key/Cut/Close/Sessions; Kotlin `VncViewer` (Bitmap RGBA render, pinch/pan/tap/trackpad, keysym table) + `VncScreen` route; 2 vnc_service tests; workspace 256 passed (A-22).

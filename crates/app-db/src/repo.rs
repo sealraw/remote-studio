@@ -4,6 +4,7 @@ pub mod history;
 pub mod known_hosts;
 pub mod profiles;
 pub mod settings;
+pub mod tunnel_rules;
 
 pub use profiles::ProfilesRepo;
 pub use settings::SettingsRepo;

@@ -21,6 +21,7 @@ pub struct Runtime {
     vault: Arc<Vault>,
     manager: ConnectionManager,
     engine: Arc<ssh_engine::SshEngine>,
+    tunnel_manager: Arc<tunnel_manager::TunnelManager>,
     vnc_service: Arc<crate::vnc::VncService>,
     rdp_service: Arc<crate::rdp::RdpService>,
 }
@@ -70,6 +71,7 @@ impl Runtime {
             },
             ReconnectPolicy::default(),
         )?;
+        let tunnel_manager = Arc::new(tunnel_manager::TunnelManager::new(db.clone()));
         Ok(Self {
             db,
             bus,
@@ -77,6 +79,7 @@ impl Runtime {
             vault,
             manager,
             engine: ssh_engine_handle,
+            tunnel_manager,
             vnc_service,
             rdp_service,
         })
@@ -132,6 +135,11 @@ impl Runtime {
     /// Profile store over the runtime DB.
     pub fn profiles(&self) -> ProfileStore {
         ProfileStore::new(self.db.clone())
+    }
+
+    /// Tunnel manager (P6-02): rule CRUD + live forward tracking.
+    pub fn tunnels(&self) -> Arc<tunnel_manager::TunnelManager> {
+        self.tunnel_manager.clone()
     }
 
     /// Vault status as a stable int for the JNI surface:

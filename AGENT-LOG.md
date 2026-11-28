@@ -4,6 +4,25 @@ Work log of the autonomous execution agent. Commands, evidence, problems, remain
 
 ---
 
+## A-27 — 2026-11-28 — P6-02: tunnel-manager (per-profile rules + lifecycle + JNI + Kotlin screen)
+
+**Delivered:**
+- `crates/tunnel-manager` (new crate, lifecycle ONLY): `TunnelManager {db, live: Mutex<Vec<LiveTunnel>>}` — `open_for_handle(profile_id, handle)` consumes the by-value russh `Handle` (NOT Clone — private `UnboundedReceiver<Reply>`, verified in russh 0.65.4 client/mod.rs) for the first enabled local/dynamic rule; remote rules skip (fresh dial per D-033) and go through `open_remote_for_profile(profile_id, vault)` (`ProfileStore::new(db).get()` → `open_remote_forward` → `spawn_pump` only when target host+port set). `LiveTunnel {rule_id, bound_port, forward: Arc<ForwardCell>}` — manager tracking and the returned Vec share the SAME `Arc`, so `close_all` (`take()` + stop) is idempotent.
+- Autosave (D-035): rule with `bind_port = 0` gets the engine-reported port written back via `record_resolution` after a successful open.
+- app-db: migration `0004_tunnel_rules.sql` + `repo/tunnel_rules.rs` (`RuleKind` Local/Remote/Dynamic tag round-trip, `TunnelRulesRepo`: save insert/update, list_for_profile ORDER BY id, get, delete→bool). `assert_eq!(v, 4)` bumped in migrate.rs + lib.rs embedded list.
+- remote-studio-core: `Runtime.tunnel_manager` field + `tunnels()` getter; bridge 5 JNI exports `tunnelRules/RuleSave/RuleDelete/Open/CloseAll` (tunnelOpen: parked session via `take_session_for_profile` → `open_for_handle`; remote via `vault_arc()`; async on a dedicated 1-worker tokio runtime, D-019 sftp_bridge pattern).
+- Kotlin: `Core` externs ×5; `TunnelsScreen` (list + Edit/Delete, kind selector, bind/target fields, enable Switch, Save/Cancel, Open now → bound-port list, Close all) + `Screen.Tunnels` route (SSH profiles only, from ProfilesScreen).
+
+**Test evidence:**
+- `cargo test -p tunnel-manager --test rules`: **5 passed / 0 failed** vs REAL sshd fixture (D-016): rule_kind_validation; rule_persists_through_migration_0004; failed_connect_leaves_rule_unresolved; successful_connect_autosaves_resolved_rule; open_profile_rules_starts_local_listener (TOFU pend→confirm→Connected, echo round-trip byte-through-tunnel, close_all → connect refused).
+- `cargo test -p app-db`: **18 passed** (2 new tunnel_rules tests). fmt clean; clippy `-D warnings` exit 0.
+- `cargo ndk -t arm64-v8a/-t x86_64 build --release`: both .so rebuilt, `nm -D` → 5 `Core_tunnel*` exports each; `./gradlew assembleDebug` BUILD SUCCESSFUL (APK 46.2 MB, both native libs packaged).
+
+**Problems hit:**
+1. Disk exhaustion twice (50 GB root at 100%): root-owned `target/debug/incremental` dirs from an earlier `sudo cargo` run + duplicated 200 MB+ debug test binaries (vnc_service/rdp_service/terminal_service/remote_studio_core) + `/root/.npm` 1.5 G cleared. Linker "Bus error" (SIGBUS) on ld was the low-disk symptom. gradle daemon needed `-Djava.io.tmpdir` fallback once `/tmp` filled.
+2. `RuleKind::tag/from_tag` are private to app-db (no cross-crate re-export) — the bridge matches on the enum instead of calling tag(); Kotlin parses the JSON strings directly.
+3. First tunnel-manager test run failed `VaultLocked` — the sshd-fixture test created a Vault but never `create()`d a provider; fixed with the standard unlock pattern (PassphraseKeyProvider + `vault.create`) before `store`.
+
 ## A-26 — 2026-11-28 — P6-01: extended forwarding (dynamic SOCKS5 `-D`, remote `-R`, jump chain `-J`)
 
 **Delivered (crates/ssh-engine):**

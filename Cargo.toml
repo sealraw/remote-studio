@@ -20,6 +20,7 @@ members = [
     "crates/websocket-transport",
         "crates/desktop-renderer",
     "crates/rdp-engine",
+    "crates/tunnel-manager",
 ]
 
 [workspace.package]
@@ -51,6 +52,7 @@ vnc-engine = { path = "crates/vnc-engine" }
 tcp-transport = { path = "crates/tcp-transport" }
 websocket-transport = { path = "crates/websocket-transport" }
 rdp-engine = { path = "crates/rdp-engine" }
+tunnel-manager = { path = "crates/tunnel-manager" }
 
 [profile.release]
 lto = "thin"

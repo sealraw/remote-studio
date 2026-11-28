@@ -229,3 +229,11 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - **Rejected:** a single chain-wide policy keyed on the target host (masks per-hop identity); skipping verification for in-tunnel hops (defeats TOFU exactly where MITM is easiest).
 - **Fact pinned by test:** `jump_chain_reaches_target_through_two_hops` — two chained real sshd instances; hop-2 pend → confirm → rerun → end-to-end shell channel through the chain.
 - **Date:** 2026-11-28.
+
+## D-035 — tunnel rules autosave the engine-resolved bind port; `bind_port = 0` means "resolve at open"
+- **Context:** a local listener on port 0 gets an OS-assigned port; the UI needs to show it and the next open should prefer the same port instead of reshuffling. Persistence lives in app-db (`tunnel_rules`), the manager owns lifecycle only (repo convention).
+- **Selected:** rules are stored with `bind_port = 0` = resolve-at-open. `open_for_handle`/`open_remote_for_profile` call `record_resolution({rule_id, bound_port})` after a successful open, writing the engine-reported port back to the row. Opens reuse it when free; the OS assigns a fresh port on conflict (bind is best-effort, never a hard requirement). Remote rules store `bind_port = 0` the same way — the server reports the bound port after `tcpip-forward`.
+- **Rejected:** storing the resolved port in a separate runtime table (second source of truth); refusing `bind_port = 0` (forced port collisions make rules brittle).
+- **Constraint honored:** russh `Handle` is not Clone, so one parked session serves ONE local/dynamic rule; the first enabled rule takes the handle and later ones need their own session. Remote rules always fresh-dial (D-033 queue-arming).
+- **Fact pinned by test:** `successful_connect_autosaves_resolved_rule` — rule with `bind_port = 0` opened against real sshd; row re-read shows the actual listener port.
+- **Date:** 2026-11-28.

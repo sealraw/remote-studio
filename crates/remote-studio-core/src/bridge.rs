@@ -1376,3 +1376,291 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_rdpSessions<'local>(
         &serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into()),
     )
 }
+
+// P6-02 additions: tunnel rule CRUD + one-shot open/close via the ssh
+// engine's parked sessions. JNI callbacks are synchronous, so async engine
+// calls run on a dedicated runtime (same D-019 pattern as SFTP).
+
+static TUNNEL_RT: Mutex<Option<tokio::runtime::Runtime>> = Mutex::new(None);
+
+fn tunnel_rt() -> &'static tokio::runtime::Runtime {
+    {
+        let guard = TUNNEL_RT.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(rt) = guard.as_ref() {
+            // Static leak: the runtime must outlive all JNI calls.
+            return unsafe {
+                std::mem::transmute::<&tokio::runtime::Runtime, &'static tokio::runtime::Runtime>(
+                    rt,
+                )
+            };
+        }
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("tunnel runtime");
+    let mut guard = TUNNEL_RT.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.is_none() {
+        *guard = Some(rt);
+    }
+    let guard = guard.as_ref().expect("just set");
+    unsafe {
+        std::mem::transmute::<&tokio::runtime::Runtime, &'static tokio::runtime::Runtime>(guard)
+    }
+}
+
+fn rule_json(r: &app_db::repo::tunnel_rules::TunnelRule) -> serde_json::Value {
+    let kind = match r.kind {
+        app_db::repo::tunnel_rules::RuleKind::Local => "local",
+        app_db::repo::tunnel_rules::RuleKind::Remote => "remote",
+        app_db::repo::tunnel_rules::RuleKind::Dynamic => "dynamic",
+    };
+    serde_json::json!({
+        "id": r.id,
+        "profileId": r.profile_id,
+        "kind": kind,
+        "bindAddress": r.bind_address,
+        "bindPort": r.bind_port,
+        "targetHost": r.target_host,
+        "targetPort": r.target_port,
+        "enabled": r.enabled,
+    })
+}
+
+fn live_json(l: &tunnel_manager::LiveTunnel) -> serde_json::Value {
+    serde_json::json!({
+        "ruleId": l.rule_id,
+        "boundPort": l.bound_port,
+    })
+}
+
+/// `tunnelRules(profileId): String` — JSON array of rules for a profile.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_tunnelRules<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    profile_id: JString,
+) -> JString<'local> {
+    let pid = match env.get_string(&profile_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "tunnelRules: bad profile id");
+            return null_jstring();
+        }
+    };
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    use app_db::repo::WithDb;
+    let repo = app_db::repo::tunnel_rules::TunnelRulesRepo::new(rt.db().clone());
+    match repo.list_for_profile(&pid) {
+        Ok(rules) => {
+            let items: Vec<serde_json::Value> = rules.iter().map(rule_json).collect();
+            jstring_from(
+                env,
+                &serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()),
+            )
+        }
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `tunnelRuleSave(bodyJson): String` — insert or update one rule; returns
+/// the row id. Body: `{"id"?,"profileId","kind","bindAddress","bindPort",
+/// "targetHost","targetPort","enabled"}`.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_tunnelRuleSave<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    body: JString,
+) -> JString<'local> {
+    let raw = match env.get_string(&body) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "tunnelRuleSave: bad body");
+            return null_jstring();
+        }
+    };
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let parsed: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            throw(env, &format!("tunnelRuleSave: bad JSON: {e}"));
+            return null_jstring();
+        }
+    };
+    let get_s = |k: &str| parsed.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    let (profile_id, kind) = match (get_s("profileId"), get_s("kind")) {
+        (Some(p), Some(k)) => (p, k),
+        _ => {
+            throw(env, "tunnelRuleSave: profileId/kind required");
+            return null_jstring();
+        }
+    };
+    let rule_kind = match kind.as_str() {
+        "local" => app_db::repo::tunnel_rules::RuleKind::Local,
+        "remote" => app_db::repo::tunnel_rules::RuleKind::Remote,
+        "dynamic" => app_db::repo::tunnel_rules::RuleKind::Dynamic,
+        _ => {
+            throw(env, "tunnelRuleSave: kind must be local/remote/dynamic");
+            return null_jstring();
+        }
+    };
+    let bind_port = parsed.get("bindPort").and_then(|v| v.as_u64()).unwrap_or(0);
+    let target_port = parsed
+        .get("targetPort")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    if bind_port > 65535 || target_port > 65535 {
+        throw(env, "tunnelRuleSave: port out of range");
+        return null_jstring();
+    }
+    let mut rule = app_db::repo::tunnel_rules::TunnelRule {
+        id: parsed.get("id").and_then(|v| v.as_i64()),
+        profile_id,
+        kind: rule_kind,
+        bind_address: get_s("bindAddress").unwrap_or_else(|| "127.0.0.1".into()),
+        bind_port: bind_port as u16,
+        target_host: get_s("targetHost").unwrap_or_default(),
+        target_port: target_port as u16,
+        enabled: parsed
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
+    };
+    use app_db::repo::WithDb;
+    let repo = app_db::repo::tunnel_rules::TunnelRulesRepo::new(rt.db().clone());
+    match repo.save(&mut rule) {
+        Ok(id) => jstring_from(env, &id.to_string()),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `tunnelRuleDelete(id): void`
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_tunnelRuleDelete(
+    env: &mut JNIEnv,
+    _class: JClass,
+    rule_id: jlong,
+) {
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    use app_db::repo::WithDb;
+    let repo = app_db::repo::tunnel_rules::TunnelRulesRepo::new(rt.db().clone());
+    if let Err(e) = repo.delete(rule_id) {
+        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+    }
+}
+
+/// `tunnelOpen(profileId): String` — opens every enabled rule of the
+/// profile. Local/dynamic rules reuse the engine's parked SSH session
+/// (first rule takes the handle); remote rules dial fresh (D-033).
+/// Returns JSON array of live tunnels `{"ruleId","boundPort"}`.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_tunnelOpen<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    profile_id: JString,
+) -> JString<'local> {
+    let pid = match env.get_string(&profile_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "tunnelOpen: bad profile id");
+            return null_jstring();
+        }
+    };
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let open = || -> app_errors::AppResult<Vec<serde_json::Value>> {
+        let rules = {
+            use app_db::repo::WithDb;
+            let repo = app_db::repo::tunnel_rules::TunnelRulesRepo::new(rt.db().clone());
+            repo.list_for_profile(&pid)?
+        };
+        let mut live: Vec<serde_json::Value> = Vec::new();
+        // Local/dynamic rules reuse the engine's parked SSH session (the
+        // first enabled rule takes the handle); remote rules dial fresh
+        // per D-033. Both manager calls already iterate every enabled rule.
+        let has_local = rules
+            .iter()
+            .any(|r| r.enabled && r.kind != app_db::repo::tunnel_rules::RuleKind::Remote);
+        if has_local {
+            let Some(h) = tunnel_rt().block_on(rt.ssh_engine().take_session_for_profile(&pid))
+            else {
+                return Ok(live);
+            };
+            for opened in tunnel_rt().block_on(rt.tunnels().open_for_handle(&pid, h))? {
+                live.push(live_json(&opened));
+            }
+        }
+        if rules
+            .iter()
+            .any(|r| r.enabled && r.kind == app_db::repo::tunnel_rules::RuleKind::Remote)
+        {
+            for opened in
+                tunnel_rt().block_on(rt.tunnels().open_remote_for_profile(&pid, rt.vault_arc()))?
+            {
+                live.push(live_json(&opened));
+            }
+        }
+        Ok(live)
+    };
+    match open() {
+        Ok(items) => jstring_from(
+            env,
+            &serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()),
+        ),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `tunnelCloseAll(): void` — stops every live forward this runtime opened.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_tunnelCloseAll(
+    env: &mut JNIEnv,
+    _class: JClass,
+) {
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    tunnel_rt().block_on(rt.tunnels().close_all());
+}
