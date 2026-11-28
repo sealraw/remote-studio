@@ -1,5 +1,14 @@
 # CHANGELOG — Remote Studio
 
+## 2026-11-29 — Phase 6 P6-05: monitor-engine (monitoring-spec §11 provenance parsers + composite poll command)
+- New crate `crates/monitor-engine` — the spec §11 binding principle encoded as types: every metric is `Classified<T>` = value + `Provenance` (Measured / Estimated / Unavailable / Stale, each with a UI-renderable `tag()`); fabricated values are impossible by construction.
+  - Parsers with tolerances: `/proc/stat` (aggregate + per-core, delta → Estimated with 0–100 clamp, non-positive delta → 0.0 — never a negative rate), `/proc/meminfo` (KiB; missing `MemAvailable` → honest 0 with the classic `total-(free+buffers+cached)` used-fallback), `/proc/loadavg` (GNU + BusyBox truncated; unparsable → `None` = Unavailable, not a fake 0.0), `uptime` (days / H:MM / H:MM:SS, mixed "3 days, 4:02"), `df -P -k` (right-anchored on the `%` column: space-laden device names AND mount paths both survive; exact-6-column GNU rows; header-only → empty), `/proc/net/dev` (per-iface byte counters; rate → Estimated; backwards counter clamps to 0.0), `ps -eo` explicit format (whitespace-token parse for GNU multi-space alignment; `comm` = joined token tail so spaces survive; per-row failure skips the row), `/etc/os-release` (quotes stripped), `uname -r`.
+  - `Snapshot::classify(age, stale_after)`: staleness flips EVERY metric to Stale while retaining last-good values; `Unavailable` stays absent — no fabrication.
+  - `Poller::new(min_interval, f)` + `poll_now`: back-to-back suppression — the second immediate poll returns the cached result (including transport errors), one round trip per interval.
+  - `composite_command()`: ONE shell line per poll (spec: minimize round-trips) touching every collector, `RS-MON-BEGIN:<k>`/`RS-MON-END:<k>` markers + `split_composite` so a missing/failed source stays Unavailable instead of poisoning the next chunk.
+- 11 tests (`tests/monitor_parse.rs`) against RECORDED REAL outputs captured on the live host (procps `ps`, GNU `df -P -k`, BusyBox `df -P -k`, real `/proc/stat|meminfo|loadavg|net/dev`, real `os-release`/`uname -r`/`uptime`) — the spec forbids invented formats; provenance semantics, staleness and suppression pinned.
+- SSH-channel wiring (JNI/Kotlin sparkline) deferred to Phase 7 — the spec itself is `Status: PLANNED`; scope kept consistent with M18 (crate-only).
+
 ## 2026-11-29 — Phase 6 P6-04: telnet RFC 854/855 honest NVT client + serial decision gate (D-038)
 - New crate `crates/telnet-engine` — REAL protocol implementation, no mocks:
   - `NvtParser`: pure RFC 854 FSM — data/IAC states, `IAC IAC`→literal 0xFF in both directions, WILL/WONT/DO/DONT answered explicitly (WONT/DONT default; DO for SGA(3)/NAWS(31)/TTYPE(24); peer WILL ECHO refused with DONT — we render locally), SB…SE buffered whole; an unterminated SB never leaks into the NVT stream; NAWS subnegotiation parsed (16-bit BE words, IAC-doubled).

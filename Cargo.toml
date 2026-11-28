@@ -23,6 +23,7 @@ members = [
     "crates/tunnel-manager",
     "crates/net-diagnostics",
     "crates/telnet-engine",
+    "crates/monitor-engine",
 ]
 
 [workspace.package]

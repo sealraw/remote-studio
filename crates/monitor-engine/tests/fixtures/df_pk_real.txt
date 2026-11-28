@@ -1,0 +1,19 @@
+Filesystem     1024-blocks     Used Available Capacity Mounted on
+udev               3862524        0   3862524       0% /dev
+tmpfs               780688     1708    778980       1% /run
+/dev/vda2         51485392 47688320   1579044      97% /
+tmpfs              3903436     1100   3902336       1% /dev/shm
+tmpfs                 5120        4      5116       1% /run/lock
+tmpfs               780684      108    780576       1% /run/user/1002
+/dev/loop0           45824    45824         0     100% /snap/snapd/28254
+/dev/loop1           68480    68480         0     100% /snap/core24/2124
+/dev/loop2             128      128         0     100% /snap/bare/5
+/dev/loop6           62080    62080         0     100% /snap/core26/646
+/dev/loop7           93952    93952         0     100% /snap/gtk-common-themes/1535
+/dev/loop10         411648   411648         0     100% /snap/mesa-2404/1839
+/dev/loop5           33408    33408         0     100% /snap/snapd/28332
+/dev/loop14          62208    62208         0     100% /snap/core26/750
+/dev/loop3          193408   193408         0     100% /snap/chromium/3604
+/dev/loop15         210176   210176         0     100% /snap/mesa-2604/123
+/dev/loop16         484480   484480         0     100% /snap/gnome-core26/35
+/dev/loop8          630912   630912         0     100% /snap/gnome-46-2404/184

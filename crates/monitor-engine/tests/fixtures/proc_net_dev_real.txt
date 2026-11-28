@@ -1,0 +1,6 @@
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 33070125708 62906178    0    0    0     0          0         0 33070125708 62906178    0    0    0     0       0          0
+  eth0: 114274195042 205624578    0    0    0     0          0         0 61828747252 162549644    0    0    0     0       0          0
+tailscale0:     146       2    0    0    0     0          0         0    22360     466    0    0    0     0       0          0
+CloudflareWARP: 290656315  809953    0    0    0     0          0         0 774868512 1181613    0    0    0     0       0          0

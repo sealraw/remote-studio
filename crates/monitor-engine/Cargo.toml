@@ -1,0 +1,14 @@
+[package]
+name = "monitor-engine"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+app-errors = { path = "../app-errors" }
+serde = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["full", "test-util"] }
+serde_json = { workspace = true }

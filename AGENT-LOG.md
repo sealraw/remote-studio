@@ -4,6 +4,24 @@ Work log of the autonomous execution agent. Commands, evidence, problems, remain
 
 ---
 
+## A-30 — 2026-11-29 — P6-05: monitor-engine (monitoring-spec §11 provenance parsers + composite poll command)
+
+**Delivered:**
+- `crates/monitor-engine` (new crate; deps `app-errors`, `serde`, `tokio`). Spec §11 binding principle — Measured/Estimated/Unavailable/Stale on every metric, fabricated values forbidden — encoded as `Provenance` (with `tag()` for UI) and `Classified<T>`.
+- Parsers (tolerances per spec): `CpuSample` (`/proc/stat`, aggregate+per-core, name validated — `cpufreq` noise excluded; `usage_percent_vs` → Estimated, clamp 0–100, non-positive delta → 0.0), `MemSample` (`/proc/meminfo` KiB; absent `MemAvailable` → honest 0 + classic fallback), `LoadSample` (GNU + BusyBox; garbage → None = Unavailable), `parse_uptime` (days/H:MM/H:MM:SS/mixed), `DiskRow::parse_df` (`df -P -k` right-anchored on the `%` column — space-laden device AND mount both survive; header-only → empty), `NetSample` (`/proc/net/dev` per-iface; `rate_vs` → Estimated, backwards counter → 0.0), `ProcRow::parse_ps` (`ps -eo` whitespace-token parse for GNU multi-space alignment, comm = joined tail), `parse_os_release`, `parse_uname_r`.
+- `Snapshot::classify` (staleness flip retains last-good values), `Poller` (back-to-back suppression caches result incl. errors), `composite_command` (ONE line, `RS-MON-BEGIN/END:<k>` markers) + `split_composite`.
+- 11 tests `tests/monitor_parse.rs` vs RECORDED REAL outputs (fixtures/ captured live: procps/GNU/BusyBox — spec forbids invented formats). RED first: 8 compile errors proven before implementation.
+- Scope decision: SSH-channel wiring + JNI/Kotlin sparkline = Phase 7 (spec `Status: PLANNED`), consistent with M18 telnet crate-only.
+
+**Problems hit & fixed:**
+- `DiskRow::parse_df` first draft skipped every exact-6-column row (`fs_end==0` → empty fs) and mis-split space-laden rows with a fixed last-6 window — rewrote right-anchored on the `%` field (numbers before it, total before those, fs = head, mount = joined tail); probe-replicated in a throwaway rustc program before committing to the shape.
+- `ProcRow::parse_ps` draft `splitn(6, ' ')` wrong for GNU multi-space column alignment (predicted in handoff) — `split_whitespace` + comm = `parts[5..].join(" ")`, per-row failure skips the row instead of `?`-aborting the table.
+- First-poll Poller bug: `?` before caching meant an Err result was never suppressed — cache `AppResult<Snapshot>` (including errors) so two immediate polls = one execution.
+- Test-side: tuple accessors (`pct.0/.1`) instead of `.value/.provenance` field sugar; meminfo bound corrected to the real recorded host total (7806876 KiB < 8 GiB).
+- Workspace gate hit disk-100% `ld: Bus error` mid-link — pruned stale test binaries in `target/debug/deps` (5 GB), reran clean (62× `test result: ok`, EXIT=0).
+
+**Gates:** fmt clean; clippy `--workspace --all-targets -- -D warnings` exit 0; `cargo test --workspace --jobs 1` EXIT=0, 62× ok (incl. monitor-engine 11/11), 0 FAILED.
+
 ## A-29 — 2026-11-29 — P6-04: telnet-engine (RFC 854/855 honest NVT client) + serial decision gate (D-038)
 
 **Delivered:**
