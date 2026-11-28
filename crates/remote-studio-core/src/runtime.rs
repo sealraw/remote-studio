@@ -193,6 +193,13 @@ impl Runtime {
     }
 }
 
+/// Net diagnostics (P6-03/M17): stateless module functions — no runtime
+/// handle needed. Exposed here as the single import point for the bridge.
+#[allow(unsafe_code)]
+pub mod net_diag {
+    pub use net_diagnostics::icmp;
+    pub use net_diagnostics::{dns, echo, mdns, scan, tls};
+}
 fn secrecy_passphrase(p: &str) -> secrecy::SecretBox<str> {
     use secrecy::SecretBox;
     SecretBox::new(p.to_string().into_boxed_str())

@@ -4,6 +4,36 @@ Work log of the autonomous execution agent. Commands, evidence, problems, remain
 
 ---
 
+## A-28 — 2026-11-29 — P6-03: net-diagnostics (ICMP/mDNS/scan/DNS/TLS) + JNI + DiagnosticsScreen
+
+**Delivered:**
+- `crates/net-diagnostics` (new crate; modules `icmp`, `mdns`, `scan`, `dns`, `tls`, `echo`; `libc` + `rustls`/`tokio-rustls` deps). Every probe is a REAL syscall/DNS/TLS exchange; no fake peers.
+- `icmp.rs`: `RawIcmpSocket` over `SOCK_DGRAM`+`IPPROTO_ICMP`; id from `bind(("0.0.0.0",0))` + `getsockname` (D-036); `ping(host,count,timeout)` collects `{from,rttMs,seq,size}`; `traceroute(host,max_hops,timeout)` sets `IP_TTL` per hop and classifies Time Exceeded (11) / Dest Unreach (3, code preserved) / Echo Reply, extracting the embedded echo header at offset 8 of the ICMP error payload. Without the capability: `AppError::PermissionDenied` (+ `WithRemediation` hint).
+- `mdns.rs`: DNS-SD query builder + response parser (label walk with `0xC0` compression pointers), binds `5353` and falls back to an ephemeral port when avahi owns it; PTR entries record the OWNER name per DNS-SD; TXT decodes `key=value` strings.
+- `scan.rs`: `MAX_PORTS = 1024`, `MAX_CONCURRENCY = 64`, per-port connect timeout; returns every port in ascending order with `open` + IANA `service` guess (protects against "only open ports" sampling lies).
+- `dns.rs`: `resolve` via `tokio::net::lookup_host`; `reverse` via `libc::getnameinfo(NI_NAMEREQD)` inside `spawn_blocking` (tokio has no `lookup_addr`; ABI split — see Problems).
+- `tls.rs`: `TrustFirstVerifier` (TOFU) + `Strict` roots path; `supported_verify_schemes` explicitly lists RSA PKCS#1/PSS, Ed25519, ECDSA P-256/P-384 (without it every server answered `HandshakeFailure`); own ASN.1 walk for subject/issuer CN, validity (UTCTime/GeneralizedTime), SPKI extraction; SHA-256 implemented from FIPS 180-4 (NIST vectors in tests); fingerprint formatted `SHA256:<base64>`.
+
+**Evidence:**
+- `cargo test -p net-diagnostics` → **33 passed; 0 failed** (+0 doc-tests).
+- ICMP e2e (D-036): `sudo -n sysctl -w net.ipv4.ping_group_range="0 2147483647"` → `cargo test -p net-diagnostics icmp::` 7/7 (ping 3/3 loopback replies; traceroute 1 hop reached) → restored `1 0` (re-read confirmed `1 0`).
+- Android: `ANDROID_NDK_HOME=$HOME/android-sdk/ndk/27.2.12479018 cargo ndk -t arm64-v8a -t x86_64 -o $PWD/apps/android/app/src/main/jniLibs build --release -p remote-studio-core` → Finished (arm64 15.7 MB, x86_64 16.0 MB).
+- `nm -D apps/android/app/src/main/jniLibs/arm64-v8a/libremote_studio_core.so | grep Core_net` → netDns, netMdns, netPing, netScan, netTls, netTrace (6/6); same set in x86_64.
+- Kotlin: `Core.kt` +6 externs; `DiagnosticsScreen` (host field, Ping/Trace/DNS/mDNS/Scan 1-1024/TLS :443, `org.json` rendering); `./gradlew clean assembleDebug` → BUILD SUCCESSFUL (38 tasks executed, APK 40.5 MB).
+- Gates: `cargo fmt --all` clean; `cargo clippy --workspace --all-targets -- -D warnings` exit 0; `cargo test --workspace --jobs 1` green (details in the commit message).
+
+**Problems + root causes:**
+- ICMP id: kernel overwrites the dgram-ICMP echo id with the socket port → pid-based id got 0/3 replies. Fixed by deriving the id from `getsockname` after `bind(0)` (D-036).
+- `echo.rs` probe read into a zero-length `Vec` → banner always empty; fixed with a stack buffer + `extend_from_slice(&buf[..n])`.
+- `mdns.rs` bind used an illegal `.or_else(|e| … .await)` on a future chain; rewritten as `match UdpSocket::bind(...).await { … }`.
+- mDNS PTR stored rdata instead of the owner name (broke DNS-SD instance naming) — fixed; fixture ancount/TXT/compression offsets corrected against the real byte layout.
+- `tls.rs`: rustls `supported_verify_schemes` defaulted too narrowly (server `HandshakeFailure`) — widened; rcgen 0.14 `generate_simple_self_signed` sets CN to "rcgen self signed cert", so the fixture builds `CertificateParams` with an explicit `DnType::CommonName`; ASN.1 walk needed TBS-unwrap + tag-0x31 SET handling + `hdr_len`-aware version skip.
+- `tokio::net::lookup_addr` does not exist → `getnameinfo` in `spawn_blocking`; libc types differ per libc: glibc takes `socklen_t` for ALL lengths, bionic takes `size_t` for the buffer lengths — resolved with `#[cfg(target_os = "android")]` arms (both targets compile; host tests green).
+- `bridge.rs` has no `AppResult` import → `tunnel_spawn_blocking` uses fully-qualified `app_errors::AppResult` / `app_errors::AppError`.
+- `runtime.rs` `#[allow(unsafe_code)]` on a `pub use` was a clippy `useless_attribute`; moved onto the `pub mod net_diag` declaration.
+
+**Remaining:** on-device UI verification (no device); M18 telnet+serial, M19 monitor-engine, M20 close-out.
+
 ## A-27 — 2026-11-28 — P6-02: tunnel-manager (per-profile rules + lifecycle + JNI + Kotlin screen)
 
 **Delivered:**

@@ -237,3 +237,17 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - **Constraint honored:** russh `Handle` is not Clone, so one parked session serves ONE local/dynamic rule; the first enabled rule takes the handle and later ones need their own session. Remote rules always fresh-dial (D-033 queue-arming).
 - **Fact pinned by test:** `successful_connect_autosaves_resolved_rule` — rule with `bind_port = 0` opened against real sshd; row re-read shows the actual listener port.
 - **Date:** 2026-11-28.
+
+## D-036 — ICMP is dgram-only with the KERNEL-assigned echo id; no raw/binary fallback
+- **Context:** unprivileged ICMP on Linux = `SOCK_DGRAM`+`IPPROTO_ICMP`, gated by `net.ipv4.ping_group_range`. The kernel REWRITES the echo request's identifier with the socket's ephemeral local port — a pid-derived id matches nothing and reads 0 replies (root-caused live: pid id → 0/3 replies; `bind(0)+getsockname` id → 3/3).
+- **Selected:** `bind(("0.0.0.0",0))` then `getsockname` → `u16::from_be(sin_port)` IS the id, used for both ping and traceroute (per-hop `IP_TTL` on the same socket). Missing capability → `AppError::PermissionDenied` + remediation hint naming the sysctl. No raw-socket path (needs root), no `ping` binary shelling (env-dependent behavior = dishonest diagnostics).
+- **Rejected:** pid-as-id (kernel overwrites it); raw sockets (privilege escalation); invoking the ping binary (output parsing is a mock-tier lie for a diagnostics tool).
+- **Fact pinned by test:** live sysctl widen → `icmp::` 7/7 (3/3 loopback replies, traceroute hop 1); default sysctl → honest PermissionDenied asserted. Restore `1 0` verified after the run.
+- **Date:** 2026-11-29.
+
+## D-037 — TLS inspect is Strict-or-TOFU; TrustFirst reports `verified:false` with full certificate facts
+- **Context:** a mobile client often meets self-signed/private-CA hosts. The diagnostics surface must show WHY a chain failed and WHAT the host presented, without silently accepting.
+- **Selected:** `TlsOptions::Strict` (default) requires PEM roots; missing/invalid roots or a failing chain → `ConnectFailed` (no bypass). `TrustFirst` = TOFU: the handshake completes without web-PKI verification and the result reports `verified:false` + subject/issuer CN (own ASN.1 parser over the DER), NotBefore/NotAfter (UTCTime 2-digit + GeneralizedTime 4-digit), `SHA256:<base64>` SPKI fingerprint (self-contained FIPS 180-4, NIST vectors tested), chain length — exactly the data the host-key confirm UI needs.
+- **Rejected:** accepting self-signed silently; reporting only a boolean (no evidence = guessing); trusting system trust store implicitly on Android (bundle varies by device).
+- **Fact pinned by test:** real rustls server with a self-signed cert — Strict → ConnectFailed; TrustFirst → `verified:false` + correct CN/fingerprint/validity facts.
+- **Date:** 2026-11-29.

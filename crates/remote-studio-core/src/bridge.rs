@@ -1664,3 +1664,381 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_tunnelCloseAll(
     };
     tunnel_rt().block_on(rt.tunnels().close_all());
 }
+
+// P6-03 additions (M17): net diagnostics. Stateless probes — a shared
+// diagnostics runtime (D-019 pattern) runs the async functions; ICMP ping/
+// traceroute are blocking syscalls off-thread via spawn_blocking.
+
+fn net_rt() -> &'static tokio::runtime::Runtime {
+    static NET_RT: Mutex<Option<tokio::runtime::Runtime>> = Mutex::new(None);
+    {
+        let guard = NET_RT.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(rt) = guard.as_ref() {
+            return unsafe {
+                std::mem::transmute::<&tokio::runtime::Runtime, &'static tokio::runtime::Runtime>(
+                    rt,
+                )
+            };
+        }
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("net diagnostics runtime");
+    let mut guard = NET_RT.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.is_none() {
+        *guard = Some(rt);
+    }
+    let guard = guard.as_ref().expect("just set");
+    unsafe {
+        std::mem::transmute::<&tokio::runtime::Runtime, &'static tokio::runtime::Runtime>(guard)
+    }
+}
+
+use crate::runtime::net_diag;
+
+/// Runs a blocking probe on the diagnostics runtime's blocking pool.
+fn tunnel_spawn_blocking<F, T>(f: F) -> app_errors::AppResult<T>
+where
+    F: FnOnce() -> app_errors::AppResult<T> + Send + 'static,
+    T: Send + 'static,
+{
+    net_rt().block_on(async move {
+        tokio::task::spawn_blocking(f).await.map_err(|e| {
+            app_errors::AppError::new(
+                app_errors::ErrorCode::Internal,
+                format!("net probe join: {e}"),
+            )
+        })?
+    })
+}
+
+/// `netPing(host, count, timeoutMs): String` — real ICMP echo (DGRAM socket).
+/// Honest `PermissionDenied` when the OS refuses unprivileged ICMP.
+/// `[{"from":"…","rttMs":1.2,"seq":1,"size":56}]`.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_netPing<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    host: JString,
+    count: jint,
+    timeout_ms: jlong,
+) -> JString<'local> {
+    let host = match env.get_string(&host) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "netPing: bad host");
+            return null_jstring();
+        }
+    };
+    let run = move || {
+        let addr: std::net::Ipv4Addr = host.parse().map_err(|_| {
+            app_errors::AppError::new(
+                app_errors::ErrorCode::InvalidInput,
+                format!("netPing: `{host}` is not an IPv4 address"),
+            )
+        })?;
+        net_diag::icmp::ping(
+            addr,
+            count.clamp(1, 64) as u32,
+            std::time::Duration::from_millis(timeout_ms.clamp(100, 10_000) as u64),
+            std::time::Duration::from_millis(200),
+        )
+    };
+    match tunnel_spawn_blocking(run) {
+        Ok(replies) => {
+            let items: Vec<serde_json::Value> = replies
+                .iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "from": r.from.to_string(),
+                        "rttMs": r.rtt.as_secs_f64() * 1000.0,
+                        "seq": r.seq,
+                        "size": r.size,
+                    })
+                })
+                .collect();
+            jstring_from(
+                env,
+                &serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()),
+            )
+        }
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `netTrace(host, maxHops, timeoutMs): String` — ICMP traceroute.
+/// `[{"ttl":1,"from":"…|null","reached":bool,"note":"…|null"}]`.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_netTrace<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    host: JString,
+    max_hops: jint,
+    timeout_ms: jlong,
+) -> JString<'local> {
+    let host = match env.get_string(&host) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "netTrace: bad host");
+            return null_jstring();
+        }
+    };
+    let run = move || {
+        let addr: std::net::Ipv4Addr = host.parse().map_err(|_| {
+            app_errors::AppError::new(
+                app_errors::ErrorCode::InvalidInput,
+                format!("netTrace: `{host}` is not an IPv4 address"),
+            )
+        })?;
+        net_diag::icmp::traceroute(
+            addr,
+            max_hops.clamp(1, 30) as u8,
+            std::time::Duration::from_millis(timeout_ms.clamp(100, 10_000) as u64),
+        )
+    };
+    match tunnel_spawn_blocking(run) {
+        Ok(hops) => {
+            let items: Vec<serde_json::Value> = hops
+                .iter()
+                .map(|h| {
+                    serde_json::json!({
+                        "ttl": h.ttl,
+                        "from": h.from.map(|a| a.to_string()),
+                        "reached": h.reached,
+                        "note": h.note,
+                    })
+                })
+                .collect();
+            jstring_from(
+                env,
+                &serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()),
+            )
+        }
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `netMdns(serviceType, collectMs): String` — DNS-SD browse (PTR/SRV/TXT/A).
+/// `[{"instance":…,"serviceType":…,"host":…,"port":…,"txt":[…],"responder":…}]`.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_netMdns<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    service_type: JString,
+    collect_ms: jlong,
+) -> JString<'local> {
+    let st = match env.get_string(&service_type) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "netMdns: bad service type");
+            return null_jstring();
+        }
+    };
+    let run = async move {
+        net_diag::mdns::browse(
+            &st,
+            std::time::Duration::from_millis(collect_ms.clamp(200, 10_000) as u64),
+        )
+        .await
+    };
+    match net_rt().block_on(run) {
+        Ok(services) => {
+            let items: Vec<serde_json::Value> = services
+                .iter()
+                .map(|s| {
+                    serde_json::json!({
+                        "instance": s.instance,
+                        "serviceType": s.service_type,
+                        "host": s.host,
+                        "port": s.port,
+                        "txt": s.txt,
+                        "responder": s.responder.to_string(),
+                    })
+                })
+                .collect();
+            jstring_from(
+                env,
+                &serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()),
+            )
+        }
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `netScan(host, fromPort, toPort, timeoutMs): String` — bounded TCP scan.
+/// All ports in range (open AND closed) in ascending order.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_netScan<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    host: JString,
+    from_port: jint,
+    to_port: jint,
+    timeout_ms: jlong,
+) -> JString<'local> {
+    let host = match env.get_string(&host) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "netScan: bad host");
+            return null_jstring();
+        }
+    };
+    let run = async move {
+        net_diag::scan::scan_range(
+            &host,
+            from_port.clamp(1, 65535) as u16,
+            to_port.clamp(1, 65535) as u16,
+            64,
+            std::time::Duration::from_millis(timeout_ms.clamp(50, 10_000) as u64),
+        )
+        .await
+    };
+    match net_rt().block_on(run) {
+        Ok(ports) => {
+            let items: Vec<serde_json::Value> = ports
+                .iter()
+                .map(|p| {
+                    serde_json::json!({
+                        "port": p.port,
+                        "open": p.open,
+                        "service": p.service,
+                    })
+                })
+                .collect();
+            jstring_from(
+                env,
+                &serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()),
+            )
+        }
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `netDns(name): String` — system resolver lookup.
+/// `{"name":…,"addrs":["…"]}`; NXDOMAIN → typed NotFound error.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_netDns<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    name: JString,
+) -> JString<'local> {
+    let name = match env.get_string(&name) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "netDns: bad name");
+            return null_jstring();
+        }
+    };
+    let run = async move { net_diag::dns::resolve(&name).await };
+    match net_rt().block_on(run) {
+        Ok(r) => {
+            let addrs: Vec<String> = r.addrs.iter().map(|a| a.to_string()).collect();
+            jstring_from(
+                env,
+                &serde_json::to_string(&serde_json::json!({
+                    "name": r.name,
+                    "addrs": addrs,
+                }))
+                .unwrap_or_else(|_| "{}".into()),
+            )
+        }
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `netTls(host, port, strict, timeoutMs): String` — TLS handshake + facts.
+/// Strict requires the app CA bundle path (2nd JSON arg `{"rootsPem":…}`).
+/// `{"verified":bool,"subjectCn":…,"issuerCn":…,"notBefore":…,"notAfter":…,
+///   "spkiSha256":"SHA256:…","chainLen":1}`.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_netTls<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    host: JString,
+    port: jint,
+    opts_json: JString,
+) -> JString<'local> {
+    let host = match env.get_string(&host) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "netTls: bad host");
+            return null_jstring();
+        }
+    };
+    let opts_raw = match env.get_string(&opts_json) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => "{}".to_string(),
+    };
+    let opts: serde_json::Value = serde_json::from_str(&opts_raw).unwrap_or(serde_json::json!({}));
+    let strict = opts
+        .get("strict")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let roots_pem = opts
+        .get("rootsPem")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let timeout_ms = opts
+        .get("timeoutMs")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(5000);
+    let server_name = host.clone();
+    let run = async move {
+        let verification = if strict {
+            net_diag::tls::Verification::Strict
+        } else {
+            net_diag::tls::Verification::TrustFirst
+        };
+        net_diag::tls::inspect(
+            &server_name,
+            port.clamp(1, 65535) as u16,
+            verification,
+            &roots_pem,
+            std::time::Duration::from_millis(timeout_ms.clamp(100, 15_000) as u64),
+        )
+        .await
+    };
+    match net_rt().block_on(run) {
+        Ok(info) => jstring_from(
+            env,
+            &serde_json::to_string(&serde_json::json!({
+                "verified": info.verified,
+                "subjectCn": info.subject_cn,
+                "issuerCn": info.issuer_cn,
+                "notBefore": info.not_before,
+                "notAfter": info.not_after,
+                "spkiSha256": info.spki_sha256,
+                "chainLen": info.chain_len,
+            }))
+            .unwrap_or_else(|_| "{}".into()),
+        ),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}

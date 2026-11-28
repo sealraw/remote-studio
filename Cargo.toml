@@ -21,6 +21,7 @@ members = [
         "crates/desktop-renderer",
     "crates/rdp-engine",
     "crates/tunnel-manager",
+    "crates/net-diagnostics",
 ]
 
 [workspace.package]

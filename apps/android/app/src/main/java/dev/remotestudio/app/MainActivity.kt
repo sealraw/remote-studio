@@ -68,6 +68,7 @@ private sealed interface Screen {
     data object Home : Screen
     data object Profiles : Screen
     data object KnownHosts : Screen
+    data object Diagnostics : Screen
     data class Terminal(val sessionId: String) : Screen
     data class Vnc(val profileId: String) : Screen
     data class Rdp(val profileId: String) : Screen
@@ -89,6 +90,7 @@ private fun AppRoot() {
         vaultStatus == 1 -> when (val s = screen) {
             is Screen.Home -> HomeScreen(
                 onProfiles = { screen = Screen.Profiles },
+                onDiagnostics = { screen = Screen.Diagnostics },
                 onTerminal = { sid -> screen = Screen.Terminal(sid) },
                 refresh = { vaultStatus = Core.vaultStatus() },
             )
@@ -117,6 +119,7 @@ private fun AppRoot() {
                 profileId = s.profileId,
                 onClose = { screen = Screen.Profiles },
             )
+            is Screen.Diagnostics -> DiagnosticsScreen(onClose = { screen = Screen.Home })
         }
         else -> Text("core error: vault status $vaultStatus")
     }
@@ -159,7 +162,12 @@ private fun CreateVaultScreen(onCreated: () -> Unit) {
 }
 
 @Composable
-private fun HomeScreen(onProfiles: () -> Unit, onTerminal: (String) -> Unit, refresh: () -> Unit) {
+private fun HomeScreen(
+    onProfiles: () -> Unit,
+    onDiagnostics: () -> Unit,
+    onTerminal: (String) -> Unit,
+    refresh: () -> Unit,
+) {
     var sessions by remember { mutableStateOf(listOf<String>()) }
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
@@ -168,6 +176,7 @@ private fun HomeScreen(onProfiles: () -> Unit, onTerminal: (String) -> Unit, ref
         Text("Remote Studio", style = MaterialTheme.typography.titleLarge)
         Text("core version: ${runCatching { Core.coreVersion() }.getOrElse { "error" }}")
         Button(onClick = onProfiles) { Text("Hosts") }
+        OutlinedButton(onClick = onDiagnostics) { Text("Network diagnostics") }
         Text("Live sessions", style = MaterialTheme.typography.titleMedium)
         LaunchedEffect(Unit) {
             sessions = runCatching {
@@ -805,5 +814,145 @@ private fun TunnelsScreen(profileId: String, onClose: () -> Unit) {
             }) { Text("Close all") }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+// ---- Network diagnostics (P6-03/M17) ------------------------------------
+
+private data class PingRow(val from: String, val rttMs: Double, val seq: Int, val size: Int)
+private data class HopRow(val ttl: Int, val from: String?, val reached: Boolean, val note: String?)
+private data class MdnsRow(
+    val instance: String,
+    val serviceType: String,
+    val host: String,
+    val port: Int,
+    val txt: List<String>,
+    val responder: String,
+)
+private data class PortRow(val port: Int, val open: Boolean, val service: String)
+
+@Composable
+private fun DiagnosticsScreen(onClose: () -> Unit) {
+    var host by remember { mutableStateOf("127.0.0.1") }
+    var output by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun run(label: String, block: () -> String?) {
+        busy = true
+        error = null
+        output = ""
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { block() }
+            }
+            busy = false
+            result.onSuccess { json ->
+                output = if (json.isNullOrBlank()) "(no result)" else json
+            }.onFailure { error = it.message }
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Network diagnostics", style = MaterialTheme.typography.titleLarge)
+            OutlinedButton(onClick = onClose) { Text("Back") }
+        }
+        OutlinedTextField(
+            value = host,
+            onValueChange = { host = it },
+            label = { Text("Host / name") },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                enabled = !busy,
+                onClick = {
+                    run("ping") {
+                        val arr = org.json.JSONArray(Core.netPing(host, 3, 1500) ?: "[]")
+                        (0 until arr.length()).joinToString("\n") { i ->
+                            val o = arr.getJSONObject(i)
+                            "ping seq=${o.getInt("seq")} from=${o.getString("from")} " +
+                                "rtt=${o.getDouble("rttMs")}ms size=${o.getInt("size")}"
+                        }.ifEmpty { "ping: 0/3 replies" }
+                    }
+                },
+            ) { Text(if (busy) "…" else "Ping") }
+            Button(
+                enabled = !busy,
+                onClick = {
+                    run("trace") {
+                        val arr = org.json.JSONArray(Core.netTrace(host, 12, 1500) ?: "[]")
+                        (0 until arr.length()).joinToString("\n") { i ->
+                            val o = arr.getJSONObject(i)
+                            val from = if (o.isNull("from")) "?" else o.getString("from")
+                            val note = if (o.isNull("note")) "" else " (${o.getString("note")})"
+                            "hop ${o.getInt("ttl")} $from${if (o.getBoolean("reached")) " TARGET" else ""}$note"
+                        }
+                    }
+                },
+            ) { Text("Trace") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                enabled = !busy,
+                onClick = {
+                    run("dns") {
+                        val o = org.json.JSONObject(Core.netDns(host) ?: "{}")
+                        "dns ${o.getString("name")} → ${o.getJSONArray("addrs").join(", ")}"
+                    }
+                },
+            ) { Text("DNS") }
+            Button(
+                enabled = !busy,
+                onClick = {
+                    run("mdns") {
+                        val arr = org.json.JSONArray(Core.netMdns("_ssh._tcp", 3000) ?: "[]")
+                        (0 until arr.length()).joinToString("\n") { i ->
+                            val o = arr.getJSONObject(i)
+                            "mdns ${o.getString("instance")} → ${o.getString("host")}:${o.getInt("port")}"
+                        }.ifEmpty { "mdns: no responders in 3s" }
+                    }
+                },
+            ) { Text("mDNS") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                enabled = !busy,
+                onClick = {
+                    run("scan") {
+                        val arr = org.json.JSONArray(Core.netScan(host, 1, 1024, 400) ?: "[]")
+                        val open = (0 until arr.length()).mapNotNull { i ->
+                            val o = arr.getJSONObject(i)
+                            if (o.getBoolean("open")) "${o.getInt("port")}/${o.getString("service")}" else null
+                        }
+                        val closed = (0 until arr.length()).count { i -> !arr.getJSONObject(i).getBoolean("open") }
+                        "scan 1-1024: open=[${open.joinToString(", ")}] closed=$closed"
+                    }
+                },
+            ) { Text("Scan 1-1024") }
+            Button(
+                enabled = !busy,
+                onClick = {
+                    run("tls") {
+                        val o = org.json.JSONObject(Core.netTls(host, 443, "{}") ?: "{}")
+                        "tls verified=${o.getBoolean("verified")} subject=${o.getString("subjectCn")} " +
+                            "issuer=${o.getString("issuerCn")} spki=${o.getString("spkiSha256")} " +
+                            "chain=${o.getInt("chainLen")}"
+                    }
+                },
+            ) { Text("TLS :443") }
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (output.isNotEmpty()) {
+            Text(
+                output,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            )
+        }
     }
 }

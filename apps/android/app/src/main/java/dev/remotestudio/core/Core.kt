@@ -83,6 +83,14 @@ object Core {
     external fun tunnelOpen(profileId: String): String?
     external fun tunnelCloseAll()
 
+    // Net diagnostics (P6-03/M17)
+    external fun netPing(host: String, count: Int, timeoutMs: Long): String?
+    external fun netTrace(host: String, maxHops: Int, timeoutMs: Long): String?
+    external fun netMdns(serviceType: String, collectMs: Long): String?
+    external fun netScan(host: String, fromPort: Int, toPort: Int, timeoutMs: Long): String?
+    external fun netDns(name: String): String?
+    external fun netTls(host: String, port: Int, optsJson: String): String?
+
     /** Initializes the core runtime against the app-private data dir. */
     fun init(dataDir: String) {
         val handle = nativeInit(dataDir)

@@ -49,7 +49,7 @@ Rule: VERIFIED requires runtime evidence recorded in AGENT-LOG; TESTED requires 
 | 41 | SQLite database + migrations | DONE | app-db 0.1; embedded forward-only migrations, repos; 16 tests |
 | 49 | Android app shell (Compose UI) | DONE | apps/android (Kotlin 2.0.21, Compose via BOM 2024.12.01, minSdk 26/targetSdk 36); P2-04: vault unlock/create screens, host list + create form, terminal view (100 ms snapshot poll, monospace grid, real cursor block, session tabs); debug APK 29.7 MB both ABIs |
 | 50 | Rust/Android JNI bridge | DONE | remote-studio-core cdylib: P1 8 exports + P2-04 9 exports (vaultCreate, profileList/Create, terminalConnect/Input/Resize/Screen/Close/Sessions), pull-based JSON (D-014); **defect fixed P2-04**: class mangling `CoreCore`→`Core` (old exports could never bind on device); packaged-APK .so: 17 correct exports, 0 CoreCore; runtime-on-device verification still blocked (no device) |
-| 44 | Network tools (ping/dns/port/traceroute/TLS inspect) | PLANNED | Phase 6 |
+| 44 | Network tools (ping/dns/port/traceroute/TLS inspect) | TESTED (`net-diagnostics` crate: 33/33 host tests; ICMP e2e live with widened `ping_group_range`, restored; honest `PermissionDenied` without it; 6 JNI exports `Core_net*` verified in both ABI `.so` via `nm -D`; `DiagnosticsScreen` + `Core.kt` externs; `assembleDebug` clean) | Phase 6 |
 | 45 | Automation (snippets, batch, schedule, approval) | PLANNED | Phase 7 |
 | 46 | Notification engine (Android notifications) | PLANNED | Phase 7 |
 | 47 | Audit log | PLANNED | Phase 7 |
