@@ -1,6 +1,6 @@
 # PROJECT-STATUS — Remote Studio
 
-_Last updated: 2026-11-28. This file is synchronized with actual repository state; statuses without evidence are marked accordingly._
+_Last updated: 2026-11-29. This file is synchronized with actual repository state; statuses without evidence are marked accordingly._
 
 ## Overall
 
@@ -11,7 +11,7 @@ _Last updated: 2026-11-28. This file is synchronized with actual repository stat
 | 2 — SSH | **DONE** (P2-01…P2-06) |
 | 3 — SFTP | **DONE** (P3-01…P3-05) |
 | 4 — VNC | **DONE** (P4-01…P4-05) |
-| 6 — Network tools | IN PROGRESS (P6-01 extended forwarding DONE; P6-02 tunnel-manager DONE; P6-03 net-diagnostics DONE — ICMP/mDNS/scan/DNS/TLS crate 33/33 tests, 6 JNI exports, DiagnosticsScreen) |
+| 6 — Network tools + telnet + monitoring parsers | **DONE** (P6-01 extended forwarding; P6-02 tunnel-manager; P6-03 net-diagnostics; P6-04 telnet-engine + serial D-038 deferred→P7; P6-05 monitor-engine §11 parsers 11/11 — wiring P7) |
 | 7 — Monitoring & Automation | PLANNED |
 | 8 — Advanced Settings | PLANNED |
 | 9 — Optimization | PLANNED |
@@ -59,7 +59,10 @@ None (287/287 passing after P5-02: 256 + 12 rdp-engine P5-01 + 19 compositor).
 ## Known defects
 None known. (P1-05 found+fixed the vault salt-persistence bug, D-015.)
 
+
 ## Next milestone
+**Phase 6 close-out DONE** (M20): P6-01 forwarding, P6-02 tunnel-manager, P6-03 net-diagnostics, P6-04 telnet + serial D-038, P6-05 monitor-engine. Next: Phase 7 (monitoring SSH-channel wiring + JNI/Kotlin sparkline, automation engine, notifications) per IMPLEMENTATION-PLAN; serial console D-038 facts pinned for P7 entry.
+
 M12 — P5-02 framebuffer + input **DONE**: `SessionStage` (ActiveStage+DecodedImage wrapper) fast/slow-path compositor + real `ironrdp_input::Database` input + Android-keycode→XT table + Unicode IME path; 19 compositor tests pixel-exact (24/32/16 bpp, RLE, RDP6 planar), recovery-request paths, wire batches; workspace 287 passed (A-24).
 
 M13 — P5-03 bridge + Kotlin RdpViewer **DONE**: `RdpService` dispatch (engine registry, D-019/D-029), `RdpTofuStore` over known_hosts (rdp-tls-spki, unconfirmed first sighting + explicit-confirm reconnect, D-031), 8 JNI exports rdpConnect/Frame/Size/Pointer/Key/Cut/Close/Sessions (APK nm 44 `Core_`, 8 `Core_rdp`), Kotlin `RdpViewer` + `RdpScreen` route (Android keycodes D-030, Unicode text path); host tests 3/3 (dispatch honesty, TOFU end-to-end vs real rustls TLS server, unmapped keycodes) (A-25).

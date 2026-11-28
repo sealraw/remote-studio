@@ -4,6 +4,12 @@ Work log of the autonomous execution agent. Commands, evidence, problems, remain
 
 ---
 
+## A-31 — 2026-11-29 — M20: Phase 6 close-out
+
+- Full gates rerun on the close-out tree: `cargo test --workspace --jobs 1` EXIT=0 (62× `test result: ok`, 0 FAILED), `cargo fmt --all` clean, `cargo clippy --workspace --all-targets -- -D warnings` exit 0.
+- Docs synchronized: FEATURE-MATRIX row 34 (monitoring parsers TESTED; wiring PLANNED→P7) + rows renumbered 1–66 sequential; PROJECT-STATUS phase-6 row **DONE** + M19 entry + close-out banner; CHANGELOG P6-05; DECISIONS D-038 (M18).
+- Phase 6 state: P6-01 forwarding, P6-02 tunnel-manager, P6-03 net-diagnostics, P6-04 telnet (serial D-038 deferred→P7), P6-05 monitor-engine. Next phase: 7 (monitoring wiring, automation, notifications).
+
 ## A-30 — 2026-11-29 — P6-05: monitor-engine (monitoring-spec §11 provenance parsers + composite poll command)
 
 **Delivered:**
