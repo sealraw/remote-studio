@@ -94,6 +94,10 @@ object Core {
     // Monitoring (P7-01)
     external fun monitorPoll(profileId: String): String?
 
+    // Process viewer (P7-02)
+    external fun monitorProcesses(profileId: String): String?
+    external fun monitorKill(profileId: String, pid: Int)
+
     /** Initializes the core runtime against the app-private data dir. */
     fun init(dataDir: String) {
         val handle = nativeInit(dataDir)
@@ -288,5 +292,32 @@ object Core {
             },
             ageMs = o.getLong("ageMs"),
         )
+    }
+
+    /** One row of the remote process table (monitorProcesses). */
+    data class ProcRow(
+        val pid: Long,
+        val ppid: Long,
+        val user: String,
+        val cpuPct: Double,
+        val memPct: Double,
+        val comm: String,
+        val prov: String,
+    )
+
+    fun parseMonitorProcesses(raw: String): List<ProcRow> {
+        val arr = JSONArray(raw)
+        return (0 until arr.length()).map { i ->
+            val p = arr.getJSONObject(i)
+            ProcRow(
+                pid = p.getLong("pid"),
+                ppid = p.getLong("ppid"),
+                user = p.getString("user"),
+                cpuPct = p.getDouble("cpuPct"),
+                memPct = p.getDouble("memPct"),
+                comm = p.getString("comm"),
+                prov = p.getString("prov"),
+            )
+        }
     }
 }

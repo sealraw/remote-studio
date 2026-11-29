@@ -618,6 +618,29 @@ pub fn composite_command() -> String {
     .join("; ")
 }
 
+/// Builds a composite command with ONLY the given collectors (same marker
+/// protocol as `composite_command`). Used where one section suffices — the
+/// P7-02 process viewer must not re-run the metric collectors on demand.
+pub fn composite_command_for(keys: &[&str]) -> String {
+    let all: &[(&str, &str)] = &[
+        ("cpu", "cat /proc/stat"),
+        ("mem", "cat /proc/meminfo"),
+        ("load", "cat /proc/loadavg"),
+        ("disk", "df -P -k"),
+        ("net", "cat /proc/net/dev"),
+        (
+            "os",
+            "cat /etc/os-release 2>/dev/null; uname -r 2>/dev/null",
+        ),
+        ("procs", "ps -eo pid,ppid,user,pcpu,pmem,comm 2>/dev/null"),
+    ];
+    all.iter()
+        .filter(|(k, _)| keys.contains(k))
+        .map(|(k, c)| format!("echo RS-MON-BEGIN:{k}; {c}; echo RS-MON-END:{k}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// Splits composite output into `key → chunk` by the markers.
 pub fn split_composite(out: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();

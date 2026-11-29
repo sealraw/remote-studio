@@ -16,7 +16,8 @@ use app_errors::{AppError, AppResult, ErrorCode};
 use connection_manager::profile::{ConnectionProfile, TimeoutConfig};
 use credential_vault::Vault;
 use monitor_engine::{
-    composite_command, parse_composite_output, CpuSample, NetSample, Provenance, Snapshot,
+    composite_command, composite_command_for, parse_composite_output, CpuSample, NetSample,
+    Provenance, Snapshot,
 };
 use russh::client::Handle;
 use ssh_engine::SshHandler;
@@ -202,6 +203,106 @@ impl MonitorService {
             st.mark_polled(result.clone(), raw_for_state);
         }
         result
+    }
+    /// P7-02 process viewer: a fresh `procs`-only composite exec (the
+    /// snapshot cache is intentionally NOT used — a kill/list cycle must
+    /// observe post-kill state, and the process table is not delta state).
+    /// Shares the parked handle with `poll`; TOFU pends exactly like a dial.
+    pub fn processes(
+        &self,
+        profile_id: &str,
+        _timeouts: &TimeoutConfig,
+    ) -> AppResult<Vec<monitor_engine::ProcRow>> {
+        let raw = self.exec_procs(profile_id)?;
+        let procs = raw
+            .and_then(|text| chunk(&text, "procs").map(str::to_string))
+            .and_then(|c| monitor_engine::ProcRow::parse_ps(&c))
+            .unwrap_or_default();
+        if procs.is_empty() {
+            // Empty table on a healthy host is honest data loss, not a
+            // plausible empty list: the marker was missing → ConnectFailed.
+            return Err(AppError::new(
+                ErrorCode::ConnectFailed,
+                "procs chunk missing from composite output",
+            ));
+        }
+        Ok(procs)
+    }
+
+    /// P7-02: `kill -TERM <pid>` over the parked handle. Nonzero remote
+    /// exit (no such pid, permission) surfaces verbatim — never mapped to
+    /// a fabricated success.
+    pub fn kill_process(
+        &self,
+        profile_id: &str,
+        pid: u32,
+        _timeouts: &TimeoutConfig,
+    ) -> AppResult<()> {
+        // pid is formatted, never interpolated raw: digits only.
+        let command = format!("kill -TERM {pid}");
+        let outcome = self.rt.block_on(async {
+            let mut states = self.states.lock().await;
+            let profile = connection_manager::profile_store::ProfileStore::new(self.db.clone())
+                .get(profile_id)?
+                .ok_or_else(|| {
+                    AppError::new(ErrorCode::NotFound, format!("profile {profile_id}"))
+                })?;
+            if !states.contains_key(profile_id) {
+                let h = self.dial(&profile).await?;
+                states.insert(profile_id.to_string(), MonitorState::new(h));
+            }
+            let st = states.get_mut(profile_id).expect("state just ensured");
+            ssh_terminal::exec_raw(&mut st.handle, &command, MAX_CAPTURE_BYTES).await
+        });
+        match outcome {
+            Ok(out) if out.code == Some(0) => Ok(()),
+            Ok(out) => Err(AppError::new(
+                ErrorCode::NotFound,
+                format!("kill -TERM {pid} exited {:?}", out.code),
+            )),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Fresh `procs`-only composite exec over the parked handle. The
+    /// snapshot cache is bypassed on purpose: the process table is not
+    /// delta state and a post-kill listing must be fresh.
+    fn exec_procs(&self, profile_id: &str) -> AppResult<Option<String>> {
+        let outcome = self.rt.block_on(async {
+            let mut states = self.states.lock().await;
+            let profile = connection_manager::profile_store::ProfileStore::new(self.db.clone())
+                .get(profile_id)?
+                .ok_or_else(|| {
+                    AppError::new(ErrorCode::NotFound, format!("profile {profile_id}"))
+                })?;
+            if !states.contains_key(profile_id) {
+                let h = self.dial(&profile).await?;
+                states.insert(profile_id.to_string(), MonitorState::new(h));
+            }
+            let st = states.get_mut(profile_id).expect("state just ensured");
+            let cmd = composite_command_for(&["procs"]);
+            let out = ssh_terminal::exec_raw(&mut st.handle, &cmd, MAX_CAPTURE_BYTES).await;
+            match out {
+                Ok(out) if out.code == Some(0) => {
+                    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+                }
+                Ok(out) => {
+                    // Dead transport: drop the handle so the next call re-dials.
+                    states.remove(profile_id);
+                    Err(AppError::new(
+                        ErrorCode::ConnectFailed,
+                        format!("procs exec exited {:?}", out.code),
+                    ))
+                }
+                Err(e) => {
+                    if e.code == ErrorCode::ConnectFailed {
+                        states.remove(profile_id);
+                    }
+                    Err(e)
+                }
+            }
+        })?;
+        Ok(Some(outcome))
     }
 
     async fn dial(&self, profile: &ConnectionProfile) -> AppResult<Handle<SshHandler>> {

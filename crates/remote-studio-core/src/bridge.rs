@@ -2124,3 +2124,84 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_monitorPoll<'local>(
         }
     }
 }
+
+/// `monitorProcesses(profileId): String` — fresh `procs`-only exec, JSON
+/// array of process rows (deliberately NOT the suppression cache: a kill
+/// must be followed by a list that reflects post-kill state).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_monitorProcesses<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    profile_id: JString,
+) -> JString<'local> {
+    let pid = match env.get_string(&profile_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "monitorProcesses: bad profile id");
+            return null_jstring();
+        }
+    };
+    let svc = match monitor_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    match svc.processes(&pid, &connection_manager::profile::TimeoutConfig::default()) {
+        Ok(rows) => jstring_from(
+            env,
+            &serde_json::to_string(
+                &rows
+                    .iter()
+                    .map(|p| {
+                        serde_json::json!({
+                            "pid": p.pid, "ppid": p.ppid, "user": p.user,
+                            "cpuPct": p.cpu_pct, "memPct": p.mem_pct, "comm": p.comm,
+                            "prov": p.provenance.tag(),
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap_or_else(|_| "[]".into()),
+        ),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `monitorKill(profileId, pid)` — `kill -TERM <pid>` over the parked
+/// handle. Success is silent; failure throws with the typed error tag.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_monitorKill<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    profile_id: JString,
+    pid: i32,
+) {
+    let pid_s = match env.get_string(&profile_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "monitorKill: bad profile id");
+            return;
+        }
+    };
+    let svc = match monitor_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    if let Err(e) = svc.kill_process(
+        &pid_s,
+        pid as u32,
+        &connection_manager::profile::TimeoutConfig::default(),
+    ) {
+        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+    }
+}

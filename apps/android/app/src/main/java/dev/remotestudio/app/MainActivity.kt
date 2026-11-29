@@ -1,8 +1,10 @@
 package dev.remotestudio.app
 
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,7 +24,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -1024,6 +1028,8 @@ private fun MonitorScreen(profileId: String, onClose: () -> Unit) {
     val cpuHist = remember { ArrayDeque<Double>() }
     val memHist = remember { ArrayDeque<Double>() }
     val netHist = remember { ArrayDeque<Double>() }
+    var procs by remember { mutableStateOf<List<Core.ProcRow>>(emptyList()) }
+    var killTarget by remember { mutableStateOf<Core.ProcRow?>(null) }
     val scope = rememberCoroutineScope()
 
     fun pollOnce() {
@@ -1047,6 +1053,15 @@ private fun MonitorScreen(profileId: String, onClose: () -> Unit) {
                     }
                 }
             }.onFailure { e -> error = e.message }
+            // Fresh procs exec every cycle (bypasses the snapshot cache on
+            // purpose — a kill must be followed by post-kill state).
+            runCatching {
+                withContext(Dispatchers.IO) { Core.monitorProcesses(profileId) }
+            }.onSuccess { raw ->
+                if (raw != null) procs = Core.parseMonitorProcesses(raw)
+            }.onFailure { e ->
+                if (error == null) error = e.message
+            }
         }
     }
 
@@ -1069,6 +1084,7 @@ private fun MonitorScreen(profileId: String, onClose: () -> Unit) {
         Sparkline(cpuHist.toList(), "CPU %", "%", snap?.cpuPct?.prov)
         Sparkline(memHist.toList(), "Memory %", "%", snap?.memUsedPct?.prov)
         Sparkline(netHist.toList(), "Net RX", " B/s", snap?.netRxBps?.prov)
+        ProcessTable(procs, onKill = { killTarget = it })
         Text("Load 1: " + (snap?.load1?.let { String.format("%.2f", it.v) } ?: "—") +
             (snap?.load1?.let { " [${provLabel(it.prov)}]" } ?: ""), style = MaterialTheme.typography.bodyMedium)
         Text("Disks", style = MaterialTheme.typography.titleSmall)
@@ -1090,4 +1106,66 @@ private fun MonitorScreen(profileId: String, onClose: () -> Unit) {
             }
         }
     }
+    killTarget?.let { target ->
+        KillConfirmDialog(target, profileId, onDismiss = { killTarget = null })
+    }
+}
+
+/** Process table (PID/PPID/user/CPU%/MEM%/comm), tap a row to arm a kill. */
+@Composable
+private fun ProcessTable(procs: List<Core.ProcRow>, onKill: (Core.ProcRow) -> Unit) {
+    Text("Processes", style = MaterialTheme.typography.titleSmall)
+    if (procs.isEmpty()) {
+        Text("— no process data —", style = MaterialTheme.typography.bodySmall)
+        return
+    }
+    procs.sortedByDescending { it.cpuPct }.forEach { p ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onKill(p) },
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                "${p.pid}/${p.ppid} ${p.comm}",
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    String.format("%s %.1f%% %.1f%%", p.user, p.cpuPct, p.memPct),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                )
+                provBadge(p.prov)
+            }
+        }
+    }
+}
+
+/** Kill confirmation: TERM is destructive, so it always asks first. */
+@Composable
+private fun KillConfirmDialog(target: Core.ProcRow, profileId: String, onDismiss: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Kill process?") },
+        text = { Text("Send SIGTERM to PID ${target.pid} (${target.comm}) on the server?") },
+        confirmButton = {
+            TextButton(onClick = {
+                onDismiss()
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { Core.monitorKill(profileId, target.pid.toInt()) }
+                    }
+                    Toast.makeText(
+                        ctx,
+                        if (result.isSuccess) "TERM sent to ${target.pid}"
+                        else "kill failed: ${result.exceptionOrNull()?.message}",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }) { Text("Kill") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
