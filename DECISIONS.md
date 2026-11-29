@@ -273,3 +273,21 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - **Selected:** the getter clones a single `Arc` created at `Runtime::init` (ptr-equality asserted in `init_wires_all_services`). Service-level back-to-back suppression uses the service's own `min_interval` (default 5 s); `monitoring.poll_interval_s` tunes the Kotlin `LaunchedEffect` cadence — clamped 2–600 by the settings def, so stored junk cannot force a 0-second hammer.
 - **Rejected:** making the setting live-resize the service's suppression window — requires swapping the interval under locked states or rebuilding the service (both reintroduce the handle-drop bug) for no observable gain, since suppression already guarantees ≤1 round trip per interval.
 - **Date:** 2026-11-29.
+
+## D-041 — Test sshd fixtures are pinned alive (`mem::forget`), because sshd re-exec reloads host keys per connection
+- **Context:** automation integration tests failed with Strict host-key pin mismatches: keyscan served the fixture fingerprint, then the connection pinned against the SYSTEM key. `SshdFixture::Drop` deletes the tempdir holding the generated host key; OpenSSH re-executes sshd per connection and the child re-loads host keys from disk → load failure → silent fallback to `/etc/ssh/ssh_host_ed25519_key`. Proven with a standalone sshd: keyscan before/after `rm -rf` of the key dir serves fixture-fp then system-fp.
+- **Selected:** capture port/user/password/host_key_path into locals, then `std::mem::forget(sshd)` — the fixture (and its tempdir) intentionally lives for the process lifetime; leaked listeners are reaped by the sudo-kill helper between test runs.
+- **Rejected:** `Box::leak` (style rule `rs-box-leak` forbids it; same semantics anyway), TOFU flow instead of Strict+pin (kept hitting key-changed from the same mechanism), copying the host key elsewhere on Drop (still racy against concurrent re-execs).
+- **Date:** 2026-11-29.
+
+## D-042 — `AutomationService` owns a tokio runtime; JNI calls `run_sync` (`rt.block_on`)
+- **Context:** the JNI bridge is synchronous (`extern "system"`), but the engine's `run()` is async (russh). `Handle::try_current` juggling in JNI is fragile (no ambient runtime exists on a binder thread), and spawning onto a lazily-created runtime races shutdown.
+- **Selected:** the service struct holds a 2-worker multi-thread `Runtime` built in the ctor; `run_sync()` = `rt.block_on(run(...))`. Mirrors the proven `MonitorService` pattern (M21).
+- **Rejected:** a global lazy runtime (uncontrolled teardown vs `Core.close()`), making `run()` blocking natively (would force every caller into `block_on` and lose composability for the P7-04 scheduler ticks).
+- **Date:** 2026-11-29.
+
+## D-043 — Truncation is a stream-observer fact, not a `>=` guess: `ExecOutcome` carries explicit `truncated_stdout/stderr`
+- **Context:** `exec_raw` stops copying a stream once `max_bytes` is reached; `total == MAX` is a LEGITIMATE outcome (command printed exactly 256 KiB), so the old service-side `total > MAX` check both under-reported (exactly-MAX output lost its final chunk silently — off-by-equal) and had no access to the real drop events inside the read loop.
+- **Selected:** `ExecOutcome` gained `truncated_stdout: bool` / `truncated_stderr: bool`, set inside the loop at the moment bytes are discarded (`take < data.len()`, or len == cap with more data pending). `AutomationService` ORs the flags into `RunResult.truncated`; monitor's parser ignores them (additive struct change).
+- **Rejected:** comparing `>= MAX` at the service (cannot distinguish "exactly MAX, nothing dropped" from "more existed"), returning raw byte counts and letting callers guess (every caller re-derives the same bug).
+- **Date:** 2026-11-29.

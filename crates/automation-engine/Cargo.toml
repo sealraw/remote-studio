@@ -1,0 +1,22 @@
+[package]
+name = "automation-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+app-db = { workspace = true }
+app-errors = { workspace = true }
+ssh-engine = { path = "../ssh-engine" }
+ssh-terminal = { path = "../ssh-terminal" }
+connection-manager = { workspace = true }
+credential-vault = { workspace = true }
+serde = { workspace = true }
+tokio = { workspace = true, features = ["net", "rt", "macros", "io-util", "sync", "time"] }
+
+[dev-dependencies]
+app-events = { workspace = true }
+secrecy = { workspace = true }
+tempfile = "3.23.0"
+tokio = { workspace = true, features = ["full"] }

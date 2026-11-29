@@ -79,6 +79,7 @@ private sealed interface Screen {
     data class Rdp(val profileId: String) : Screen
     data class Tunnels(val profileId: String) : Screen
     data class Monitor(val profileId: String) : Screen
+    data class Automation(val profileId: String) : Screen
 }
 
 @Composable
@@ -106,6 +107,7 @@ private fun AppRoot() {
                 onOpenRdp = { pid -> screen = Screen.Rdp(pid) },
                 onTunnels = { pid -> screen = Screen.Tunnels(pid) },
                 onMonitor = { pid -> screen = Screen.Monitor(pid) },
+                onAutomation = { pid -> screen = Screen.Automation(pid) },
                 onKnownHosts = { screen = Screen.KnownHosts },
                 onBack = { screen = Screen.Home },
             )
@@ -128,6 +130,10 @@ private fun AppRoot() {
             )
             is Screen.Diagnostics -> DiagnosticsScreen(onClose = { screen = Screen.Home })
             is Screen.Monitor -> MonitorScreen(
+                profileId = s.profileId,
+                onClose = { screen = Screen.Profiles },
+            )
+            is Screen.Automation -> AutomationScreen(
                 profileId = s.profileId,
                 onClose = { screen = Screen.Profiles },
             )
@@ -208,6 +214,7 @@ private fun ProfilesScreen(
     onOpenRdp: (String) -> Unit,
     onTunnels: (String) -> Unit,
     onMonitor: (String) -> Unit,
+    onAutomation: (String) -> Unit,
     onKnownHosts: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -262,6 +269,7 @@ private fun ProfilesScreen(
             if (p.protocol == "ssh") {
                 OutlinedButton(onClick = { onTunnels(p.id) }) { Text("Tunnels…") }
                 OutlinedButton(onClick = { onMonitor(p.id) }) { Text("Monitor…") }
+                OutlinedButton(onClick = { onAutomation(p.id) }) { Text("Run…") }
             }
         }
         Text("New host (password auth)", style = MaterialTheme.typography.titleMedium)
@@ -1167,5 +1175,349 @@ private fun KillConfirmDialog(target: Core.ProcRow, profileId: String, onDismiss
             }) { Text("Kill") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+// ---------------------------------------------------------------------------
+// P7-03: automation snippets. CRUD → tap-run flow; every run goes through
+// the Rust engine (substitution, 256 KiB cap, history). Dangerous snippets
+// confirm first; `${var}` placeholders are prompted per run.
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun AutomationScreen(profileId: String, onClose: () -> Unit) {
+    var snippets by remember { mutableStateOf<List<Core.SnippetRow>>(emptyList()) }
+    var history by remember { mutableStateOf<List<Core.RunRowK>>(emptyList()) }
+    var tab by remember { mutableStateOf(0) } // 0 = snippets, 1 = history
+    var error by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf<EditState?>(null) }
+    var running by remember { mutableStateOf<Core.SnippetRow?>(null) }
+    var deleting by remember { mutableStateOf<Core.SnippetRow?>(null) }
+    var output by remember { mutableStateOf<RunOutput?>(null) }
+
+    fun reload() {
+        runCatching { Core.automationSnippets() }
+            .onSuccess { raw -> if (raw != null) snippets = Core.parseAutomationSnippets(raw) }
+            .onFailure { e -> error = e.message }
+        runCatching { Core.automationHistory(50) }
+            .onSuccess { raw -> if (raw != null) history = Core.parseAutomationHistory(raw) }
+            .onFailure { e -> if (error == null) error = e.message }
+    }
+    LaunchedEffect(Unit) { reload() }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Automation", style = MaterialTheme.typography.titleLarge)
+            OutlinedButton(onClick = onClose) { Text("Back") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { tab = 0 }) {
+                Text(if (tab == 0) "▸ Snippets" else "Snippets")
+            }
+            OutlinedButton(onClick = { tab = 1 }) {
+                Text(if (tab == 1) "▸ History" else "History (${history.size})")
+            }
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (tab == 0) {
+            Button(onClick = { editing = EditState(null, "", "", false) }) { Text("New snippet") }
+            snippets.forEach { s ->
+                OutlinedButton(onClick = { running = s }) {
+                    Text(
+                        (if (s.dangerous) "⚠ " else "") + s.name +
+                            if (s.variables.isNotEmpty())
+                                "  (${s.variables.joinToString(", ") { "$$$it" }})" else "",
+                    )
+                }
+            }
+            ManageBar(
+                snippets = snippets,
+                onEdit = { editing = EditState(it, it.name, it.command, it.dangerous) },
+                onDelete = { deleting = it },
+            )
+        } else {
+            if (history.isEmpty()) {
+                Text("— no runs yet —", style = MaterialTheme.typography.bodySmall)
+            }
+            history.forEach { r ->
+                Column(modifier = Modifier.fillMaxWidth().clickable { output = RunOutput(r) }) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            "#${r.id} ${r.outcome}" + (r.exitCode?.let { " exit=$it" } ?: ""),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        )
+                        Text(
+                            "@${r.startedAtMs / 1000}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        )
+                    }
+                    if (r.output.isNotEmpty()) {
+                        Text(
+                            r.output.take(160),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            maxLines = 2,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    editing?.let { state ->
+        SnippetEditDialog(
+            state = state,
+            onSave = { name, command, dangerous ->
+                editing = null
+                val body = org.json.JSONObject()
+                    .put("name", name).put("command", command)
+                    .put("variables", org.json.JSONArray(varsIn(command)))
+                    .put("tags", org.json.JSONArray())
+                    .put("dangerous", dangerous)
+                state.existing?.id?.let { body.put("id", it) }
+                runCatching { Core.automationSnippetSave(body.toString()) }
+                    .onSuccess { reload() }
+                    .onFailure { e -> error = e.message }
+            },
+            onDismiss = { editing = null },
+        )
+    }
+
+    deleting?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete snippet?") },
+            text = { Text("Remove \"${target.name}\"? History rows are kept.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleting = null
+                    target.id?.let { id ->
+                        runCatching { Core.automationSnippetDelete(id) }
+                            .onSuccess { reload() }
+                            .onFailure { e -> error = e.message }
+                    }
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+        )
+    }
+
+    running?.let { target ->
+        SnippetRunDialog(
+            snippet = target,
+            profileId = profileId,
+            onDone = { err ->
+                running = null
+                err?.let { error = it }
+                reload()
+            },
+            onDismiss = { running = null },
+        )
+    }
+
+    output?.let { r ->
+        AlertDialog(
+            onDismissRequest = { output = null },
+            title = { Text("Run #${r.row.id} — ${r.row.outcome}") },
+            text = {
+                Column {
+                    Text(
+                        "exit " + (r.row.exitCode?.toString() ?: "—") +
+                            if (r.row.truncated) "  (output truncated)" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        r.row.output,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { output = null }) { Text("Close") } },
+        )
+    }
+}
+
+/** Edit/delete strip: pick a snippet, then act on it. */
+@Composable
+private fun ManageBar(
+    snippets: List<Core.SnippetRow>,
+    onEdit: (Core.SnippetRow) -> Unit,
+    onDelete: (Core.SnippetRow) -> Unit,
+) {
+    var selected by remember { mutableStateOf<Core.SnippetRow?>(null) }
+    if (snippets.isEmpty()) return
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = {
+            val idx = snippets.indexOf(selected)
+            selected = snippets[(idx + 1).mod(snippets.size)]
+        }) { Text("Manage: ${selected?.name ?: "…"}") }
+        selected?.let { s ->
+            TextButton(onClick = { onEdit(s) }) { Text("Edit") }
+            TextButton(onClick = { onDelete(s) }) { Text("Delete") }
+        }
+    }
+}
+
+/** Edit dialog state; `existing != null` means update that snippet. */
+private data class EditState(
+    val existing: Core.SnippetRow?,
+    val name: String,
+    val command: String,
+    val dangerous: Boolean,
+)
+
+/** Output of one run, shown in the history detail dialog. */
+private data class RunOutput(val row: Core.RunRowK)
+
+/** Extracts `${var}` names from a command template. */
+private fun varsIn(command: String): List<String> {
+    val re = Regex("\\$\\{([A-Za-z_][A-Za-z0-9_]*)\\}")
+    return re.findAll(command).map { it.groupValues[1] }.distinct().toList()
+}
+
+@Composable
+private fun SnippetEditDialog(
+    state: EditState,
+    onSave: (name: String, command: String, dangerous: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var name by remember { mutableStateOf(state.name) }
+    var command by remember { mutableStateOf(state.command) }
+    var dangerous by remember { mutableStateOf(state.dangerous) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (state.existing == null) "New snippet" else "Edit snippet") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") })
+                OutlinedTextField(
+                    value = command,
+                    onValueChange = { command = it },
+                    label = { Text("Command (\${var} supported)") },
+                    modifier = Modifier.height(120.dp),
+                )
+                val vars = varsIn(command)
+                if (vars.isNotEmpty()) {
+                    Text("Variables: ${vars.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
+                }
+                TextButton(onClick = { dangerous = !dangerous }) {
+                    Text(if (dangerous) "⚠ Dangerous: ON" else "Dangerous: off")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(name, command, dangerous) },
+                enabled = name.isNotBlank() && command.isNotBlank(),
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Run flow: variable prompt (if any) → dangerous confirm → execute. */
+@Composable
+private fun SnippetRunDialog(
+    snippet: Core.SnippetRow,
+    profileId: String,
+    onDone: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var values by remember { mutableStateOf(snippet.variables.associateWith { "" }) }
+    var confirmed by remember { mutableStateOf(!snippet.dangerous && snippet.variables.isEmpty()) }
+    var busy by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = {
+            Text(
+                when {
+                    busy -> "Running…"
+                    !confirmed && snippet.variables.isNotEmpty() -> "Variables for \"${snippet.name}\""
+                    else -> "Run \"${snippet.name}\"?"
+                },
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!confirmed) {
+                    snippet.variables.forEach { v ->
+                        OutlinedTextField(
+                            value = values[v] ?: "",
+                            onValueChange = { values = values + (v to it) },
+                            label = { Text(v) },
+                        )
+                    }
+                    if (snippet.dangerous) {
+                        Text(
+                            "⚠ This snippet is marked dangerous.",
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                } else {
+                    Text("Command:", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        snippet.command,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    )
+                    if (snippet.variables.isNotEmpty()) {
+                        Text(
+                            snippet.variables.joinToString(", ") { "$it=${values[it] ?: ""}" },
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (snippet.dangerous) {
+                        Text(
+                            "⚠ Marked dangerous — confirm to run.",
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (!confirmed) {
+                TextButton(
+                    onClick = { confirmed = true },
+                    enabled = snippet.variables.all { values[it]?.isNotBlank() == true },
+                ) { Text("Continue") }
+            } else {
+                TextButton(
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            val varsJson = org.json.JSONObject().apply {
+                                values.forEach { (k, v) -> put(k, v) }
+                            }.toString()
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    Core.automationRun(profileId, snippet.id ?: "", varsJson, true)
+                                }
+                            }
+                            busy = false
+                            result.onSuccess { raw ->
+                                if (raw != null) {
+                                    val o = org.json.JSONObject(raw)
+                                    Toast.makeText(
+                                        ctx,
+                                        "done exit=${o.opt("exitCode")}" +
+                                            if (o.optBoolean("truncated")) " (truncated)" else "",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                                onDone(null)
+                            }.onFailure { e -> onDone(e.message) }
+                        }
+                    },
+                    enabled = !busy,
+                ) { Text("Run") }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { if (!busy) onDismiss() }) { Text("Cancel") }
+        },
     )
 }

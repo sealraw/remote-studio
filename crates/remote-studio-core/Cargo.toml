@@ -22,6 +22,7 @@ vnc-engine = { path = "../vnc-engine" }
 rdp-engine = { workspace = true }
 tunnel-manager = { workspace = true }
 monitor-engine = { path = "../monitor-engine" }
+automation-engine = { path = "../automation-engine" }
 net-diagnostics = { path = "../net-diagnostics" }
 russh = { version = "0.65.4", default-features = false, features = ["ring", "flate2"] }
 ironrdp-async = "0.12"

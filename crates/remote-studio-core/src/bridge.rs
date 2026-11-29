@@ -2205,3 +2205,293 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_monitorKill<'local>(
         throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
     }
 }
+// ---------------------------------------------------------------------------
+// P7-03 additions: automation snippets (CRUD + bounded one-tap SSH run).
+// Snippets must be persisted before `run()` (history carries an FK); the
+// service rejects unsaved ids up front so the UI flow stays CRUD → tap-run.
+// ---------------------------------------------------------------------------
+
+static AUTOMATION: Mutex<Option<Arc<crate::automation::AutomationService>>> = Mutex::new(None);
+
+fn automation_service() -> app_errors::AppResult<Arc<crate::automation::AutomationService>> {
+    {
+        let guard = AUTOMATION.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(svc) = guard.as_ref() {
+            return Ok(svc.clone());
+        }
+    }
+    let rt = take_runtime()?;
+    let svc = Arc::new(crate::automation::AutomationService::new(
+        rt.db().clone(),
+        rt.vault_arc(),
+    ));
+    let mut guard = AUTOMATION.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.is_none() {
+        *guard = Some(svc.clone());
+    }
+    Ok(guard.clone().expect("just set"))
+}
+
+/// Configured per-run timeout (`automation.timeout_ms`, Global scope).
+fn automation_timeout_ms(rt: &SharedRuntime) -> u64 {
+    rt.settings()
+        .get_effective(None, None, "automation.timeout_ms")
+        .ok()
+        .and_then(|eff| eff.value.get("v").and_then(serde_json::Value::as_u64))
+        .unwrap_or(30_000)
+}
+
+fn snippet_json(s: &app_db::repo::automation::Snippet) -> serde_json::Value {
+    serde_json::json!({
+        "id": s.id, "name": s.name, "command": s.command,
+        "variables": s.variables, "tags": s.tags, "dangerous": s.dangerous,
+        "createdAtMs": s.created_at, "updatedAtMs": s.updated_at,
+    })
+}
+
+fn run_json(r: &app_db::repo::automation::RunRow) -> serde_json::Value {
+    serde_json::json!({
+        "id": r.id, "snippetId": r.snippet_id, "profileId": r.profile_id,
+        "startedAtMs": r.started_at, "finishedAtMs": r.finished_at,
+        "exitCode": r.exit_code, "output": r.output, "truncated": r.truncated,
+        "outcome": r.outcome.tag(),
+    })
+}
+/// `automationSnippets(): String` — all snippets, newest first by update.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_automationSnippets<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+) -> JString<'local> {
+    let svc = match automation_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    match svc.repo().snippets() {
+        Ok(mut rows) => {
+            rows.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+            jstring_from(
+                env,
+                &serde_json::to_string(&rows.iter().map(snippet_json).collect::<Vec<_>>())
+                    .unwrap_or_else(|_| "[]".into()),
+            )
+        }
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `automationSnippetSave(json): String` — upsert; returns the saved row.
+/// Wire contract: `{id?, name, command, variables[], tags[], dangerous}`.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_automationSnippetSave<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    value_json: JString,
+) -> JString<'local> {
+    let raw: String = match env.get_string(&value_json) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "automationSnippetSave: bad json");
+            return null_jstring();
+        }
+    };
+    let svc = match automation_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let parsed: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            throw(env, &format!("automationSnippetSave: bad json: {e}"));
+            return null_jstring();
+        }
+    };
+    let str_arr = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let get_str = |v: &serde_json::Value, k: &str| -> Option<String> {
+        v.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let snip = app_db::repo::automation::Snippet {
+        id: get_str(&parsed, "id"),
+        name: get_str(&parsed, "name").unwrap_or_default(),
+        command: get_str(&parsed, "command").unwrap_or_default(),
+        variables: str_arr(parsed.get("variables").unwrap_or(&serde_json::Value::Null)),
+        tags: str_arr(parsed.get("tags").unwrap_or(&serde_json::Value::Null)),
+        dangerous: parsed
+            .get("dangerous")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        created_at: 0,
+        updated_at: 0,
+    };
+    match svc.repo().snippet_save(&snip) {
+        Ok(id) => match svc.repo().snippet_get(&id) {
+            Ok(Some(saved)) => jstring_from(
+                env,
+                &serde_json::to_string(&snippet_json(&saved)).unwrap_or_else(|_| "{}".into()),
+            ),
+            _ => {
+                throw(env, "automationSnippetSave: save vanished");
+                null_jstring()
+            }
+        },
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `automationSnippetDelete(id): void`.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_automationSnippetDelete(
+    env: &mut JNIEnv,
+    _class: JClass,
+    snippet_id: JString,
+) {
+    let id: String = match env.get_string(&snippet_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "automationSnippetDelete: bad id");
+            return;
+        }
+    };
+    let svc = match automation_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    if let Err(e) = svc.repo().snippet_delete(&id) {
+        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+    }
+}
+
+/// `automationRun(profileId, snippetId, varsJson, confirmDangerous): String`
+/// — runs a SAVED snippet over a fresh dial (bounded output, recorded run).
+/// `varsJson` is a plain `{ "name": "value" }` object.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_automationRun<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    profile_id: JString,
+    snippet_id: JString,
+    vars_json: JString,
+    confirm_dangerous: jboolean,
+) -> JString<'local> {
+    let (pid, sid, raw_vars): (String, String, String) = match (
+        env.get_string(&profile_id),
+        env.get_string(&snippet_id),
+        env.get_string(&vars_json),
+    ) {
+        (Ok(a), Ok(b), Ok(c)) => (
+            a.to_string_lossy().into_owned(),
+            b.to_string_lossy().into_owned(),
+            c.to_string_lossy().into_owned(),
+        ),
+        _ => {
+            throw(env, "automationRun: bad arguments");
+            return null_jstring();
+        }
+    };
+    let svc = match automation_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let vars: std::collections::HashMap<String, String> =
+        serde_json::from_str(&raw_vars).unwrap_or_default();
+    let timeout_ms = match take_runtime() {
+        Ok(rt) => automation_timeout_ms(&rt),
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    match svc.repo().snippet_get(&sid) {
+        Ok(Some(snip)) => {
+            match svc.run_sync(&pid, &snip, &vars, timeout_ms, confirm_dangerous != 0) {
+                Ok(r) => {
+                    let payload = serde_json::json!({
+                        "output": r.output,
+                        "truncated": r.truncated,
+                        "exitCode": r.exit_code,
+                    });
+                    jstring_from(
+                        env,
+                        &serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into()),
+                    )
+                }
+                Err(e) => {
+                    throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+                    null_jstring()
+                }
+            }
+        }
+        Ok(None) => {
+            throw(
+                env,
+                "[invalid_input] snippet not saved yet (missing or unknown id)",
+            );
+            null_jstring()
+        }
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `automationHistory(limit): String` — recent runs, newest first.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_automationHistory<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    limit: jint,
+) -> JString<'local> {
+    let svc = match automation_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let limit = limit.clamp(1, 200) as u32;
+    match svc.repo().runs_recent(limit) {
+        Ok(rows) => jstring_from(
+            env,
+            &serde_json::to_string(&rows.iter().map(run_json).collect::<Vec<_>>())
+                .unwrap_or_else(|_| "[]".into()),
+        ),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}

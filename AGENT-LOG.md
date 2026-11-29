@@ -3,7 +3,27 @@
 Work log of the autonomous execution agent. Commands, evidence, problems, remaining work.
 
 ---
+## A-33 — 2026-11-29 — P7-03: automation snippets + one-tap run (engine + JNI + Kotlin)
 
+**Delivered:**
+- New crate `crates/automation-engine`: `AutomationService` (snippet CRUD, `run()` with `${var}` substitution → fresh D-021 dial → `exec_raw` capped at 256 KiB → history rows); `run_sync` wraps the async `run()` in a 2-worker owned tokio runtime for the sync JNI bridge.
+- Migration `0005_automation.sql`; `AutomationRepo` in `crates/app-db/src/repo/automation.rs` (snippet_save/snippets/snippet_get/snippet_delete, runs_recent, task_* for P7-04); migration assert bumped to v5.
+- Facade: `remote_studio_core::automation` re-exports (AutomationService, RunResult, Snippet, RunRow, Outcome).
+- JNI: `Core_automationSnippets/SnippetSave/SnippetDelete/Run/History` — nm-verified exactly 5 exports on arm64-v8a AND x86_64.
+- Kotlin: `Core.kt` externs + `SnippetRow`/`RunRowK` parsers; `MainActivity.kt` `Screen.Automation` route, `ProfilesScreen` "Run…" button per SSH profile, `AutomationScreen` (snippets tab + history tab, create/edit dialog with auto `${var}` extraction, dangerous ⚠ confirm, per-run variable prompt, output dialog with truncated marker, ManageBar edit/delete).
+
+**Evidence:**
+- `cargo test -p automation-engine`: 12 passed / 0 failed (7.4 s), incl. 4 REAL-sshd integration tests (dangerous+confirm executes, timeout → TimedOut with NULL exit_code, history recording, oversized-output truncated flag).
+- Full workspace: 390 passed / 0 FAILED; `cargo fmt --all` clean; `cargo clippy --workspace --all-targets -- -D warnings` exit 0; `./gradlew assembleDebug` exit 0; host + aarch64-linux-android `cargo check` clean.
+
+**Problems found & fixed (root causes, not symptoms):**
+1. *Fixture presented the SYSTEM host key* (`SHA256:7m3zYnUm…`) instead of the fixture key: `SshdFixture::Drop` removed the tempdir holding the host key, but sshd re-execs per connection and re-loads keys from disk → load failure → silent fallback to `/etc/ssh/ssh_host_ed25519_key` → Strict-pin mismatch. Proven by keyscan before/after `rm -rf`. Fix: `std::mem::forget(sshd)` pins the fixture (D-041); leaked listeners reaped by the sudo-kill helper between runs.
+2. *Truncation off-by-equal*: `exec_raw` capped stdout at exactly `max_bytes` but `total > MAX` reported `truncated=false` for exactly-256 KiB output — the final chunk was silently dropped. `ExecOutcome` now carries explicit `truncated_stdout/stderr` flags set when bytes are actually discarded (D-043).
+3. History honesty: rejected confirmations / substitution errors record NO row; every executed attempt does (Timeout→TimedOut `exit_code NULL`, transport→ConnectFailed, success→Completed).
+
+**Remaining:** P7-04 scheduler (task_* repo methods ready), P7-05 alerts + hysteresis + notifications.
+
+---
 ## A-32 — 2026-11-29 — P7-01: monitoring dashboard wiring (MonitorService + JNI + Kotlin sparklines)
 
 **Delivered:**

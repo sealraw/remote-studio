@@ -97,6 +97,12 @@ object Core {
     // Process viewer (P7-02)
     external fun monitorProcesses(profileId: String): String?
     external fun monitorKill(profileId: String, pid: Int)
+    // Automation snippets (P7-03)
+    external fun automationSnippets(): String?
+    external fun automationSnippetSave(json: String): String?
+    external fun automationSnippetDelete(id: String)
+    external fun automationRun(profileId: String, snippetId: String, varsJson: String, confirmDangerous: Boolean): String?
+    external fun automationHistory(limit: Int): String?
 
     /** Initializes the core runtime against the app-private data dir. */
     fun init(dataDir: String) {
@@ -319,5 +325,70 @@ object Core {
                 prov = p.getString("prov"),
             )
         }
+    }
+    // --- Automation snippets (P7-03) -------------------------------------
+    /** One automation snippet row (automationSnippets). */
+    data class SnippetRow(
+        val id: String?,
+        val name: String,
+        val command: String,
+        val variables: List<String>,
+        val tags: List<String>,
+        val dangerous: Boolean,
+        val createdAtMs: Long,
+        val updatedAtMs: Long,
+    )
+
+    fun parseAutomationSnippets(raw: String): List<SnippetRow> {
+        val arr = JSONArray(raw)
+        return (0 until arr.length()).map { i ->
+            val s = arr.getJSONObject(i)
+            SnippetRow(
+                id = if (s.isNull("id")) null else s.getString("id"),
+                name = s.getString("name"),
+                command = s.getString("command"),
+                variables = s.strList("variables"),
+                tags = s.strList("tags"),
+                dangerous = s.getBoolean("dangerous"),
+                createdAtMs = s.getLong("createdAtMs"),
+                updatedAtMs = s.getLong("updatedAtMs"),
+            )
+        }
+    }
+
+    /** One automation history row (automationHistory). */
+    data class RunRowK(
+        val id: Long,
+        val snippetId: String?,
+        val profileId: String,
+        val startedAtMs: Long,
+        val finishedAtMs: Long?,
+        val exitCode: Int?,
+        val output: String,
+        val truncated: Boolean,
+        val outcome: String,
+    )
+
+    fun parseAutomationHistory(raw: String): List<RunRowK> {
+        val arr = JSONArray(raw)
+        return (0 until arr.length()).map { i ->
+            val r = arr.getJSONObject(i)
+            RunRowK(
+                id = r.getLong("id"),
+                snippetId = if (r.isNull("snippetId")) null else r.getString("snippetId"),
+                profileId = r.getString("profileId"),
+                startedAtMs = r.getLong("startedAtMs"),
+                finishedAtMs = if (r.isNull("finishedAtMs")) null else r.getLong("finishedAtMs"),
+                exitCode = if (r.isNull("exitCode")) null else r.getInt("exitCode"),
+                output = r.getString("output"),
+                truncated = r.getBoolean("truncated"),
+                outcome = r.getString("outcome"),
+            )
+        }
+    }
+
+    private fun JSONObject.strList(key: String): List<String> {
+        val a = optJSONArray(key) ?: return emptyList()
+        return (0 until a.length()).mapNotNull { a.optString(it).takeIf { v -> v.isNotEmpty() } }
     }
 }

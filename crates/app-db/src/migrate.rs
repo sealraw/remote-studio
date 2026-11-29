@@ -35,6 +35,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "tunnel_rules",
         sql: include_str!("../../../migrations/0004_tunnel_rules.sql"),
     },
+    Migration {
+        version: 5,
+        name: "automation",
+        sql: include_str!("../../../migrations/0005_automation.sql"),
+    },
 ];
 
 /// Ensures the bookkeeping table exists (idempotent, outside version flow).
@@ -121,7 +126,7 @@ mod tests {
         // Full forward path applies all embedded migrations.
         apply_pending(&conn).unwrap();
         let v = current_version(&conn).unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v, 5);
 
         // Failure path: start from v1 state, then break v2 by pre-creating
         // backup_jobs (v2 creates it) — CREATE fails and the whole v2

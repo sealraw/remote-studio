@@ -24,6 +24,7 @@ members = [
     "crates/net-diagnostics",
     "crates/telnet-engine",
     "crates/monitor-engine",
+    "crates/automation-engine",
 ]
 
 [workspace.package]

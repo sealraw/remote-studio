@@ -72,10 +72,14 @@ pub enum Startup {
 /// Result of a raw exec: exit status (verbatim, never clamped) + the
 /// collected stdout/stderr bytes. Used by parsers (monitor, automation) —
 /// PTY-grid exec would wrap 80-col output and corrupt tabular data.
+/// `truncated_*` is true when that stream hit `max_bytes` and further
+/// bytes were dropped (a caller cannot infer this from the capped len).
 pub struct ExecOutcome {
     pub code: Option<u32>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
+    pub truncated_stdout: bool,
+    pub truncated_stderr: bool,
 }
 
 /// Runs `command` over a fresh non-PTY session channel on the parked
@@ -108,18 +112,26 @@ pub async fn exec_raw(
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut code = None;
+    let mut stdout_capped = false;
+    let mut stderr_capped = false;
     loop {
         match channel.wait().await {
             Some(ChannelMsg::Data { data }) => {
                 if stdout.len() < max_bytes {
                     let take = (max_bytes - stdout.len()).min(data.len());
                     stdout.extend_from_slice(&data[..take]);
+                    stdout_capped = take < data.len() || stdout.len() == max_bytes;
+                } else {
+                    stdout_capped = true;
                 }
             }
             Some(ChannelMsg::ExtendedData { data, .. }) => {
                 if stderr.len() < max_bytes {
                     let take = (max_bytes - stderr.len()).min(data.len());
                     stderr.extend_from_slice(&data[..take]);
+                    stderr_capped = take < data.len() || stderr.len() == max_bytes;
+                } else {
+                    stderr_capped = true;
                 }
             }
             Some(ChannelMsg::ExitStatus { exit_status }) => {
@@ -135,6 +147,8 @@ pub async fn exec_raw(
         code,
         stdout,
         stderr,
+        truncated_stdout: stdout_capped,
+        truncated_stderr: stderr_capped,
     })
 }
 

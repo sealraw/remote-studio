@@ -1,5 +1,6 @@
 //! Typed repositories. All SQL for a domain lives in its repository module.
 
+pub mod automation;
 pub mod history;
 pub mod known_hosts;
 pub mod profiles;

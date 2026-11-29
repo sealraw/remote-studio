@@ -108,5 +108,19 @@ pub fn builtin_defs() -> Vec<SettingDef> {
             keywords: vec!["monitor".into(), "poll".into()],
             applies: ApplicationPoint::Immediate,
         },
+        SettingDef {
+            id: "automation.timeout_ms".into(),
+            value_type: ValueType::Int,
+            default: json!({"t":"int","v":30000}),
+            range: Some(Range {
+                min: 1000.0,
+                max: 600000.0,
+            }),
+            enum_variants: None,
+            allowed_scopes: vec![Scope::Global],
+            description: "Automation run timeout in milliseconds".into(),
+            keywords: vec!["automation".into(), "timeout".into()],
+            applies: ApplicationPoint::Immediate,
+        },
     ]
 }
