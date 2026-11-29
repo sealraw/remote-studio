@@ -79,10 +79,9 @@ impl Runtime {
         // The `monitoring.poll_interval_s` setting remains a UI poll-cadence
         // knob (Kotlin LaunchedEffect); suppression uses the service's own
         // min_interval (default 5 s).
-        let monitor = Arc::new(crate::monitor::MonitorService::new(
-            db.clone(),
-            vault.clone(),
-        ));
+        let monitor = Arc::new(
+            crate::monitor::MonitorService::new(db.clone(), vault.clone()).with_bus(bus.clone()),
+        );
         Ok(Self {
             db,
             bus,

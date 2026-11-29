@@ -56,6 +56,10 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         Core.init(getExternalFilesDir(null)?.absolutePath ?: filesDir.absolutePath)
+        createMonitorChannel()
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
         setContent {
             MaterialTheme {
                 AppRoot()
@@ -67,6 +71,81 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         Core.close()
     }
+}
+
+/// P7-05: turns core `Monitor` events into system notifications.
+///
+/// Wire format from the Rust eventPump: `[
+///   {"type":"Monitor","payload":{"kind":"AlertOpened","data":{
+///     "profile_id":"..","metric":"cpu|mem|disk:<mount>",
+///     "value_pct":96.5,"threshold_pct":90.0}}}, ...]`
+/// AlertOpened posts (id = stable hash of profile+metric), AlertClosed
+/// cancels the same id — an open alert is never duplicated and always
+/// cleared when it recovers.
+private object MonitorAlerts {
+    const val CHANNEL_ID = "monitoring"
+
+    fun handleBatch(json: String, ctx: android.content.Context) {
+        val arr = runCatching {
+            org.json.JSONArray(json)
+        }.getOrNull() ?: return
+        for (i in 0 until arr.length()) {
+            val ev = arr.optJSONObject(i) ?: continue
+            if (ev.optString("type") != "Monitor") continue
+            val payload = ev.optJSONObject("payload") ?: continue
+            val kind = payload.optString("kind")
+            val data = payload.optJSONObject("data") ?: continue
+            val profileId = data.optString("profile_id")
+            val metric = data.optString("metric")
+            val value = data.optDouble("value_pct", 0.0)
+            val threshold = data.optDouble("threshold_pct", 0.0)
+            val id = "$profileId|$metric".hashCode()
+            when (kind) {
+                "AlertOpened" -> notify(
+                    ctx,
+                    id,
+                    "Resource alert: ${metricLabel(metric)}",
+                    "${metricLabel(metric)} at ${value.toInt()}% (threshold ${threshold.toInt()}%) on $profileId",
+                )
+                "AlertClosed" -> cancel(ctx, id)
+            }
+        }
+    }
+
+    private fun metricLabel(metric: String): String = when {
+        metric == "cpu" -> "CPU usage"
+        metric == "mem" -> "Memory usage"
+        metric.startsWith("disk:") -> "Disk usage (${metric.removePrefix("disk:")})"
+        else -> metric
+    }
+
+    private fun notify(ctx: android.content.Context, id: Int, title: String, text: String) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                ctx, android.Manifest.permission.POST_NOTIFICATIONS
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return
+        val builder = android.app.Notification.Builder(ctx, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setAutoCancel(true)
+        androidx.core.app.NotificationManagerCompat.from(ctx).notify(id, builder.build())
+    }
+
+    private fun cancel(ctx: android.content.Context, id: Int) {
+        androidx.core.app.NotificationManagerCompat.from(ctx).cancel(id)
+    }
+}
+
+/// P7-05: notification channel, created once at app start.
+private fun MainActivity.createMonitorChannel() {
+    val channel = android.app.NotificationChannel(
+        MonitorAlerts.CHANNEL_ID,
+        "Resource alerts",
+        android.app.NotificationManager.IMPORTANCE_DEFAULT,
+    )
+    getSystemService(android.app.NotificationManager::class.java).createNotificationChannel(channel)
 }
 
 private sealed interface Screen {
@@ -86,11 +165,21 @@ private sealed interface Screen {
 private fun AppRoot() {
     var vaultStatus by remember { mutableStateOf(-1) }
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
-
+    val activity = androidx.compose.ui.platform.LocalContext.current as MainActivity
     LaunchedEffect(Unit) {
         vaultStatus = runCatching { Core.vaultStatus() }.getOrDefault(-1)
     }
 
+    // P7-05: pull the core's event bus (monitor alerts) and surface opens /
+    // closes as system notifications. Runs for the whole app lifetime.
+    LaunchedEffect(Unit) {
+        while (true) {
+            runCatching { Core.eventPump() }.getOrNull()?.let { json ->
+                MonitorAlerts.handleBatch(json, activity)
+            }
+            kotlinx.coroutines.delay(250)
+        }
+    }
     when {
         vaultStatus == 2 -> UnlockScreen { vaultStatus = 1 }
         vaultStatus == 0 -> CreateVaultScreen { vaultStatus = 1 }

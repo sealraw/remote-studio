@@ -219,9 +219,13 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_vaultUnlock(
 
 /// `eventPump(): String` — drains pending events into one JSON array.
 ///
-/// P1 keeps the bridge pull-based (single JSON batch per call); a
-/// callback-based pump needs the JNI executor thread scheduled for P2 and
-/// must not pretend to be async before it exists.
+/// The receiver is created ONCE per runtime and persisted in a static: a
+/// fresh `subscribe_all()` per call would miss everything published between
+/// calls (broadcast channels deliver only to receivers subscribed at send
+/// time). Events serialize as real JSON (`{"type","payload"}`), not Debug
+/// strings — the Kotlin pump parses typed payloads (P7-05 monitor alerts).
+static PUMP_RX: Mutex<Option<app_events::Receiver>> = Mutex::new(None);
+
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "system" fn Java_dev_remotestudio_core_Core_eventPump<'local>(
@@ -235,14 +239,22 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_eventPump<'local>(
             return null_jstring();
         }
     };
-    let mut rx = rt.subscribe_all();
+    let mut guard = PUMP_RX.lock().unwrap_or_else(|p| p.into_inner());
+    let rx = guard.get_or_insert_with(|| rt.subscribe_all());
     let mut events = Vec::new();
-    while let Some(Ok(ev)) = rx.try_recv() {
-        events.push(serde_json::json!(format!("{ev:?}")));
+    while let Some(res) = rx.try_recv() {
+        match res {
+            Ok(ev) => match serde_json::to_value(&ev) {
+                Ok(v) => events.push(v),
+                Err(_) => events.push(serde_json::json!(format!("{ev:?}"))),
+            },
+            Err(_) => break, // bus closed
+        }
         if events.len() >= 64 {
             break; // bounded per pump; next call drains the rest
         }
     }
+    drop(guard);
     let s = serde_json::to_string(&events).unwrap_or_else(|_| "[]".into());
     jstring_from(env, &s)
 }
@@ -2114,10 +2126,15 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_monitorPoll<'local>(
         }
     };
     match svc.poll(&pid, &connection_manager::profile::TimeoutConfig::default()) {
-        Ok(snap) => jstring_from(
-            env,
-            &serde_json::to_string(&snapshot_json(&snap)).unwrap_or_else(|_| "{}".into()),
-        ),
+        Ok(snap) => {
+            // P7-05: publish alert transitions after every successful poll.
+            // Evaluation is self-contained; events reach Kotlin via eventPump.
+            svc.evaluate_alerts(&pid, &snap, &alert_thresholds_for(&pid));
+            jstring_from(
+                env,
+                &serde_json::to_string(&snapshot_json(&snap)).unwrap_or_else(|_| "{}".into()),
+            )
+        }
         Err(e) => {
             throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
             null_jstring()
@@ -2230,6 +2247,29 @@ fn automation_service() -> app_errors::AppResult<Arc<crate::automation::Automati
         *guard = Some(svc.clone());
     }
     Ok(guard.clone().expect("just set"))
+}
+
+/// P7-05 alert thresholds from settings (`monitoring.alert.{cpu,mem,disk}_pct`).
+/// Per-profile effective value with Global fallback; defaults on any error —
+/// evaluation must never fail a poll over settings plumbing.
+fn alert_thresholds_for(profile_id: &str) -> crate::monitor::AlertThresholds {
+    let defaults = crate::monitor::AlertThresholds::default();
+    let get = |id: &str, fb: f64| -> f64 {
+        take_runtime()
+            .ok()
+            .and_then(|rt| {
+                rt.settings()
+                    .get_effective(Some(profile_id), None, id)
+                    .ok()
+                    .and_then(|eff| eff.value.get("v").and_then(serde_json::Value::as_f64))
+            })
+            .unwrap_or(fb)
+    };
+    crate::monitor::AlertThresholds {
+        cpu_pct: get("monitoring.alert.cpu_pct", defaults.cpu_pct),
+        mem_pct: get("monitoring.alert.mem_pct", defaults.mem_pct),
+        disk_pct: get("monitoring.alert.disk_pct", defaults.disk_pct),
+    }
 }
 
 /// Configured per-run timeout (`automation.timeout_ms`, Global scope).

@@ -104,6 +104,54 @@ impl MonitorState {
         self.last_raw = raw;
     }
 }
+/// Alert thresholds (percent 0–100) the evaluator compares against.
+/// Defaults come from `monitoring.alert.cpu_pct/mem_pct/disk_pct`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AlertThresholds {
+    pub cpu_pct: f64,
+    pub mem_pct: f64,
+    pub disk_pct: f64,
+}
+
+impl Default for AlertThresholds {
+    fn default() -> Self {
+        Self {
+            cpu_pct: 90.0,
+            mem_pct: 90.0,
+            disk_pct: 95.0,
+        }
+    }
+}
+
+/// Hysteresis FSM per (profile, metric) key. Spec: OPEN only on the SECOND
+/// consecutive breach; CLOSE only when below threshold twice; anything
+/// alternating leaves the state untouched (no flapping, no re-notification).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AlertPhase {
+    /// Below threshold last poll (or never evaluated).
+    Idle,
+    /// One breach seen; a second consecutive breach opens.
+    Breached1,
+    /// Alert open; one below-poll seen; a second closes.
+    Open,
+    /// Open, then one below-poll seen.
+    OpenClear1,
+}
+
+/// One evaluator transition: which phase follows, and whether an event fires.
+fn alert_transition(phase: AlertPhase, breaching: bool) -> (AlertPhase, Option<bool>) {
+    // `Some(true)` = AlertOpened, `Some(false)` = AlertClosed.
+    match (phase, breaching) {
+        (AlertPhase::Idle, false) => (AlertPhase::Idle, None),
+        (AlertPhase::Idle, true) => (AlertPhase::Breached1, None),
+        (AlertPhase::Breached1, true) => (AlertPhase::Open, Some(true)),
+        (AlertPhase::Breached1, false) => (AlertPhase::Idle, None),
+        (AlertPhase::Open, true) => (AlertPhase::Open, None),
+        (AlertPhase::Open, false) => (AlertPhase::OpenClear1, None),
+        (AlertPhase::OpenClear1, false) => (AlertPhase::Idle, Some(false)),
+        (AlertPhase::OpenClear1, true) => (AlertPhase::Open, None),
+    }
+}
 
 /// Monitoring service: polls, parses, classifies. Owns per-profile SSH
 /// handles; each poll opens a fresh session channel on the persisted handle.
@@ -113,16 +161,42 @@ pub struct MonitorService {
     min_interval: Duration,
     states: tokio::sync::Mutex<HashMap<String, MonitorState>>,
     rt: tokio::runtime::Runtime,
+    /// P7-05: event bus for alert notifications (None = publish-off).
+    bus: Option<app_events::EventBus>,
+    /// P7-05: hysteresis FSM keyed `profile|metric`.
+    alert_phases: std::sync::Mutex<HashMap<String, AlertPhase>>,
 }
 
 impl MonitorService {
     /// Creates the service with the default poll interval.
+    /// Creates the service with the default poll interval.
     pub fn new(db: Db, vault: Arc<Vault>) -> Self {
         Self::with_interval(db, vault, DEFAULT_POLL_INTERVAL)
     }
-
-    /// Creates the service with an explicit interval (tests, settings).
     pub fn with_interval(db: Db, vault: Arc<Vault>, min_interval: Duration) -> Self {
+        Self::build(db, vault, min_interval, None)
+    }
+
+    /// P7-05: attaches the event bus the evaluator publishes to. Runtime
+    /// wiring passes the shared bus; tests may attach their own.
+    pub fn with_bus(mut self, bus: app_events::EventBus) -> Self {
+        self.bus = Some(bus);
+        self
+    }
+
+    /// P7-05 test constructor: no dial machinery, no bus publication.
+    pub fn new_db_only() -> Self {
+        let db = Db::open_in_memory().expect("in-memory db");
+        let vault = Arc::new(Vault::new(db.clone(), app_events::EventBus::new()));
+        Self::build(db, vault, DEFAULT_POLL_INTERVAL, None)
+    }
+
+    fn build(
+        db: Db,
+        vault: Arc<Vault>,
+        min_interval: Duration,
+        bus: Option<app_events::EventBus>,
+    ) -> Self {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -134,6 +208,8 @@ impl MonitorService {
             min_interval,
             states: tokio::sync::Mutex::new(HashMap::new()),
             rt,
+            bus,
+            alert_phases: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -303,6 +379,84 @@ impl MonitorService {
             }
         })?;
         Ok(Some(outcome))
+    }
+
+    /// P7-05 alert thresholds (monitoring-spec hysteresis): evaluates cpu /
+    /// mem / worst-disk against `thresholds`, advances the per-key FSM
+    /// (two consecutive breaches OPEN, two consecutive below CLOSE,
+    /// alternating values never flip) and publishes `MonitorEvent`s on the
+    /// bus when one is attached. `None` metrics skip evaluation — no
+    /// fabricated breach (spec §11). Returns the published events so tests
+    /// and callers can assert without a subscriber.
+    pub fn evaluate_alerts(
+        &self,
+        profile_id: &str,
+        snap: &monitor_engine::Snapshot,
+        thresholds: &AlertThresholds,
+    ) -> Vec<app_events::Event> {
+        // Worst disk row: any mount ≥ threshold breaches (None = no rows).
+        let disk_worst = snap
+            .disk_rows
+            .iter()
+            .max_by_key(|r| r.capacity_pct)
+            .map(|r| (r.capacity_pct as f64, format!("disk:{}", r.mount)));
+        let candidates: Vec<(String, Option<f64>, f64)> = vec![
+            (
+                "cpu".into(),
+                snap.cpu_pct.as_ref().map(|(v, _)| *v),
+                thresholds.cpu_pct,
+            ),
+            (
+                "mem".into(),
+                snap.mem_used_pct.as_ref().map(|(v, _)| *v),
+                thresholds.mem_pct,
+            ),
+        ]
+        .into_iter()
+        .chain(disk_worst.map(|(v, key)| (key, Some(v), thresholds.disk_pct)))
+        .collect();
+
+        let mut phases = self.alert_phases.lock().unwrap_or_else(|p| p.into_inner());
+        let mut events = Vec::new();
+        for (metric, value, th) in candidates {
+            let value = match value {
+                Some(v) => v,
+                None => continue, // Unavailable is not a breach — never fabricated
+            };
+            let key = format!("{profile_id}|{metric}");
+            let breaching = value >= th;
+            let (next, fired) = alert_transition(
+                phases.get(&key).copied().unwrap_or(AlertPhase::Idle),
+                breaching,
+            );
+            phases.insert(key, next);
+            if let Some(open) = fired {
+                let event = if open {
+                    app_events::events::MonitorEvent::AlertOpened {
+                        profile_id: profile_id.into(),
+                        metric: metric.clone(),
+                        value_pct: value,
+                        threshold_pct: th,
+                    }
+                } else {
+                    app_events::events::MonitorEvent::AlertClosed {
+                        profile_id: profile_id.into(),
+                        metric: metric.clone(),
+                        value_pct: value,
+                        threshold_pct: th,
+                    }
+                };
+                events.push(app_events::Event::Monitor(event));
+            }
+        }
+        if !events.is_empty() {
+            if let Some(bus) = &self.bus {
+                for e in &events {
+                    bus.publish(e.clone());
+                }
+            }
+        }
+        events
     }
 
     async fn dial(&self, profile: &ConnectionProfile) -> AppResult<Handle<SshHandler>> {

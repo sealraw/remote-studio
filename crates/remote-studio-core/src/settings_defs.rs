@@ -122,5 +122,47 @@ pub fn builtin_defs() -> Vec<SettingDef> {
             keywords: vec!["automation".into(), "timeout".into()],
             applies: ApplicationPoint::Immediate,
         },
+        SettingDef {
+            id: "monitoring.alert.cpu_pct".into(),
+            value_type: ValueType::Int,
+            default: json!({"t":"int","v":90}),
+            range: Some(Range {
+                min: 1.0,
+                max: 100.0,
+            }),
+            enum_variants: None,
+            allowed_scopes: vec![Scope::Global, Scope::Server],
+            description: "CPU usage alert threshold (percent)".into(),
+            keywords: vec!["monitor".into(), "alert".into(), "cpu".into()],
+            applies: ApplicationPoint::Immediate,
+        },
+        SettingDef {
+            id: "monitoring.alert.mem_pct".into(),
+            value_type: ValueType::Int,
+            default: json!({"t":"int","v":90}),
+            range: Some(Range {
+                min: 1.0,
+                max: 100.0,
+            }),
+            enum_variants: None,
+            allowed_scopes: vec![Scope::Global, Scope::Server],
+            description: "Memory usage alert threshold (percent)".into(),
+            keywords: vec!["monitor".into(), "alert".into(), "memory".into()],
+            applies: ApplicationPoint::Immediate,
+        },
+        SettingDef {
+            id: "monitoring.alert.disk_pct".into(),
+            value_type: ValueType::Int,
+            default: json!({"t":"int","v":95}),
+            range: Some(Range {
+                min: 1.0,
+                max: 100.0,
+            }),
+            enum_variants: None,
+            allowed_scopes: vec![Scope::Global, Scope::Server],
+            description: "Disk usage alert threshold (percent, any mount)".into(),
+            keywords: vec!["monitor".into(), "alert".into(), "disk".into()],
+            applies: ApplicationPoint::Immediate,
+        },
     ]
 }

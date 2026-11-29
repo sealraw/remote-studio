@@ -3,6 +3,20 @@
 Work log of the autonomous execution agent. Commands, evidence, problems, remaining work.
 
 ---
+## A-35 — 2026-11-29 — P7-05: alert thresholds + hysteresis + notifications (and the eventPump dropped-events defect)
+
+**Delivered:**
+- `monitor.rs`: `AlertThresholds` (90/90/95 defaults), private 4-state FSM (`Idle/Breached1/Open/OpenClear1`) + pure `alert_transition(phase, breaching) -> (phase, Option<bool>)` — `Some(true)` fires `AlertOpened` only from `Breached1+breach` (second consecutive), `Some(false)` fires `AlertClosed` only from `OpenClear1+below`; alternating arms return same phase + None (flapping impossible by construction).
+- `MonitorService::evaluate_alerts(profile_id, snap, th) -> Vec<Event>`: candidates cpu/mem + per-disk-row `disk:<mount>` keys (every mount ≥ threshold breaches — each mount is its own FSM key); `None` metrics skipped before the FSM (never fabricated — spec §11); state in `alert_phases: Mutex<HashMap<String, AlertPhase>>` keyed `profile|metric`; publishes to `bus` when attached AND returns events (tests assert both). `new_db_only()` (in-memory `Db::open_in_memory` + `Vault::new(db, bus)`) and `with_bus()` test constructors; `new`/`with_interval` refactored through private `build()`.
+- `app-events`: `MonitorEvent` enum + `Event::Monitor` + `Category::Monitor` arm + crate-root `pub use events::{Event, MonitorEvent}` (was module-private, broke cross-crate tests).
+- Settings: 3 defs `monitoring.alert.{cpu,mem,disk}_pct` (Int 1..100, 90/90/95, Global+Server, Immediate).
+- `bridge.rs`: `alert_thresholds_for(profile_id)` (per-profile effective, `.value.get("v").as_f64`, default on error); `monitorPoll` calls `svc.evaluate_alerts` after every successful poll; **eventPump rewritten** — `static PUMP_RX: Mutex<Option<Receiver>>` persists ONE receiver per runtime (old code re-subscribed per call: everything published between calls was dropped — real defect found while wiring P7-05), drain bounded 64, `serde_json::to_value(&ev)` typed JSON (Debug strings gone).
+- Kotlin `MainActivity.kt`: manifest `POST_NOTIFICATIONS`; `createMonitorChannel()` ("monitoring", IMPORTANCE_DEFAULT) + SDK≥33 runtime permission request in `onCreate`; `AppRoot` `LaunchedEffect` 250 ms pump → `MonitorAlerts.handleBatch(json, activity)` — `AlertOpened` posts via `Notification.Builder(ctx, "monitoring")` (id = `"$profileId|$metric".hashCode()`, autoCancel), `AlertClosed` cancels same id.
+
+**Verification:** monitor_service 8/8 (4 old + 4 new alert tests), app-events 8/8 (incl. new JSON round-trip pinning `type/kind` shape), clippy workspace `-D warnings` clean after removing one explicit `.into_iter()`, fmt clean, `compileDebugKotlin` clean; full workspace + assembleDebug + build-android.sh + nm counts in the gate run recorded below.
+
+**Defect note (eventPump):** the P1 "callback-based pump needs P2" comment was stale — the real bug was receiver churn, not missing callbacks; a persistent-receiver pull pump is the correct architecture for a foreground app polling every 250 ms.
+
 ## A-34 — 2026-11-29 — P7-04: interval scheduler (engine + JNI + Schedules tab)
 
 **Delivered:**

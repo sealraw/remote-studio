@@ -141,6 +141,33 @@ pub enum DataFrame {
     },
 }
 
+/// Monitoring alert lifecycle events (category `Monitor`). Published by the
+/// monitor service's hysteresis evaluator — open on the SECOND consecutive
+/// breach, closed when the metric is below threshold twice; alternating
+/// values never flip the state (no flapping, no repeated notifications).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data")]
+pub enum MonitorEvent {
+    /// A metric crossed its threshold for the second consecutive poll.
+    AlertOpened {
+        profile_id: String,
+        /// Metric key: `cpu` | `mem` | `disk:<mount>`.
+        metric: String,
+        /// Observed percentage (0.0–100.0).
+        value_pct: f64,
+        /// Configured threshold that was crossed.
+        threshold_pct: f64,
+    },
+    /// A previously open alert returned below threshold twice.
+    AlertClosed {
+        profile_id: String,
+        metric: String,
+        /// Last observed percentage before the close.
+        value_pct: f64,
+        threshold_pct: f64,
+    },
+}
+
 /// The bus-wide event enum. `Lagged` is synthetic (bus informs consumer).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
@@ -148,8 +175,10 @@ pub enum Event {
     Connection(ConnectionEvent),
     Session(SessionEvent),
     Settings(SettingsEvent),
-    Vault(VaultEvent),
     Transfer(TransferEvent),
+    /// Monitoring alert lifecycle (P7-05 hysteresis evaluator).
+    Monitor(MonitorEvent),
+    Vault(VaultEvent),
     /// Explicit notification that a receiver missed events.
     Lagged {
         count: u64,
@@ -161,8 +190,6 @@ impl Event {
     pub fn lagged(count: u64) -> Self {
         Event::Lagged { count }
     }
-
-    /// Category this event belongs to.
     pub fn category(&self) -> Category {
         match self {
             Event::Connection(_) => Category::Connection,
@@ -170,6 +197,7 @@ impl Event {
             Event::Settings(_) => Category::Settings,
             Event::Vault(_) => Category::Vault,
             Event::Transfer(_) => Category::Transfer,
+            Event::Monitor(_) => Category::Monitor,
             Event::Lagged { .. } => Category::Diagnostics,
         }
     }
@@ -197,5 +225,21 @@ mod tests {
             Event::Vault(VaultEvent::LockStateChanged { locked: true }).category(),
             Category::Vault
         );
+    }
+
+    #[test]
+    fn monitor_event_json_round_trips_and_maps_category() {
+        let open = Event::Monitor(MonitorEvent::AlertOpened {
+            profile_id: "p1".into(),
+            metric: "cpu".into(),
+            value_pct: 96.5,
+            threshold_pct: 90.0,
+        });
+        assert_eq!(open.category(), Category::Monitor);
+        let json = serde_json::to_string(&open).unwrap();
+        assert!(json.contains("\"type\":\"Monitor\""), "json: {json}");
+        assert!(json.contains("\"kind\":\"AlertOpened\""), "json: {json}");
+        let back: Event = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, open);
     }
 }

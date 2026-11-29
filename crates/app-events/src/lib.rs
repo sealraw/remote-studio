@@ -8,12 +8,12 @@
 //! persisted by the audit subsystem (future crate), never by the bus.
 
 pub mod events;
+pub use events::{Event, MonitorEvent};
 
 use std::fmt;
 use std::time::SystemTime;
 
 use app_errors::{AppError, ErrorCode};
-use events::Event;
 use tokio::sync::broadcast;
 
 /// Event categories with individual capacity policy (drop-oldest on overflow).

@@ -217,3 +217,212 @@ fn snapshot_staleness_flips_every_metric_to_stale() {
     assert_eq!(stale.cpu_pct.as_ref().unwrap().0, 42.0);
     assert_eq!(stale.load1.as_ref().unwrap().0, 1.5);
 }
+
+/// P7-05: helper — a snapshot with one controllable metric.
+fn snap_with(
+    cpu: Option<(f64, Provenance)>,
+    mem: Option<(f64, Provenance)>,
+) -> monitor_engine::Snapshot {
+    monitor_engine::Snapshot {
+        cpu_pct: cpu,
+        load1: None,
+        mem_used_pct: mem,
+        disk_rows: vec![],
+        net_rx_bps: None,
+        collected_at: std::time::Instant::now(),
+    }
+}
+
+fn disk_snap(mount: &str, pct: u8) -> monitor_engine::Snapshot {
+    monitor_engine::Snapshot {
+        cpu_pct: None,
+        load1: None,
+        mem_used_pct: None,
+        disk_rows: vec![monitor_engine::DiskRow {
+            fs: "/dev/sda1".into(),
+            total_kib: 1000,
+            used_kib: pct as u64 * 10,
+            free_kib: (100 - pct as u64) * 10,
+            capacity_pct: pct,
+            mount: mount.into(),
+            provenance: Provenance::Measured,
+        }],
+        net_rx_bps: None,
+        collected_at: std::time::Instant::now(),
+    }
+}
+
+fn thresholds(cpu: f64, mem: f64, disk: f64) -> remote_studio_core::monitor::AlertThresholds {
+    remote_studio_core::monitor::AlertThresholds {
+        cpu_pct: cpu,
+        mem_pct: mem,
+        disk_pct: disk,
+    }
+}
+
+#[test]
+fn alert_opens_on_second_consecutive_breach_only() {
+    let bus = app_events::EventBus::new();
+    let svc = MonitorService::new_db_only().with_bus(bus.clone());
+    let mut sub = bus.subscribe(&[app_events::Category::Monitor]);
+
+    let th = thresholds(90.0, 90.0, 95.0);
+    // First breach: no event.
+    let opened1 = svc.evaluate_alerts(
+        "p1",
+        &snap_with(Some((96.0, Provenance::Estimated)), None),
+        &th,
+    );
+    assert!(
+        opened1.is_empty(),
+        "first breach must not open, got {opened1:?}"
+    );
+    // Second consecutive breach: exactly one AlertOpened.
+    let opened2 = svc.evaluate_alerts(
+        "p1",
+        &snap_with(Some((97.0, Provenance::Estimated)), None),
+        &th,
+    );
+    assert_eq!(opened2.len(), 1);
+    assert!(
+        matches!(&opened2[0], app_events::Event::Monitor(app_events::MonitorEvent::AlertOpened { metric, value_pct, threshold_pct, .. }) if metric == "cpu" && *value_pct == 97.0 && *threshold_pct == 90.0)
+    );
+    // Third breach while open: no repeated open (no flapping).
+    let opened3 = svc.evaluate_alerts(
+        "p1",
+        &snap_with(Some((98.0, Provenance::Estimated)), None),
+        &th,
+    );
+    assert!(
+        opened3.is_empty(),
+        "open alert must not re-open, got {opened3:?}"
+    );
+
+    // Published on the bus too (subscriber receives the one open).
+    let got = sub.try_recv().unwrap().unwrap();
+    assert!(matches!(
+        got,
+        app_events::Event::Monitor(app_events::MonitorEvent::AlertOpened { .. })
+    ));
+}
+
+#[test]
+fn alert_closes_after_two_consecutive_below() {
+    let bus = app_events::EventBus::new();
+    let svc = MonitorService::new_db_only().with_bus(bus.clone());
+    let mut sub = bus.subscribe(&[app_events::Category::Monitor]);
+    let th = thresholds(90.0, 90.0, 95.0);
+
+    svc.evaluate_alerts(
+        "p1",
+        &snap_with(Some((95.0, Provenance::Estimated)), None),
+        &th,
+    );
+    svc.evaluate_alerts(
+        "p1",
+        &snap_with(Some((95.0, Provenance::Estimated)), None),
+        &th,
+    );
+    // One below: still open, no event.
+    let c1 = svc.evaluate_alerts(
+        "p1",
+        &snap_with(Some((10.0, Provenance::Estimated)), None),
+        &th,
+    );
+    assert!(
+        c1.is_empty(),
+        "single below-poll must not close, got {c1:?}"
+    );
+    // Second below: AlertClosed.
+    let c2 = svc.evaluate_alerts(
+        "p1",
+        &snap_with(Some((12.0, Provenance::Estimated)), None),
+        &th,
+    );
+    assert_eq!(c2.len(), 1);
+    assert!(
+        matches!(&c2[0], app_events::Event::Monitor(app_events::MonitorEvent::AlertClosed { metric, .. }) if metric == "cpu")
+    );
+    // Subsequent below: silence.
+    let c3 = svc.evaluate_alerts(
+        "p1",
+        &snap_with(Some((13.0, Provenance::Estimated)), None),
+        &th,
+    );
+    assert!(c3.is_empty());
+    // Re-breach needs two consecutive breaches again (first is silent).
+    let r1 = svc.evaluate_alerts(
+        "p1",
+        &snap_with(Some((99.0, Provenance::Estimated)), None),
+        &th,
+    );
+    assert!(r1.is_empty());
+    let r2 = svc.evaluate_alerts(
+        "p1",
+        &snap_with(Some((99.0, Provenance::Estimated)), None),
+        &th,
+    );
+    assert_eq!(r2.len(), 1);
+    assert!(matches!(
+        &r2[0],
+        app_events::Event::Monitor(app_events::MonitorEvent::AlertOpened { .. })
+    ));
+    let _ = sub.try_recv();
+}
+
+#[test]
+fn alternating_breach_below_never_flips_alert_state() {
+    let bus = app_events::EventBus::new();
+    let svc = MonitorService::new_db_only().with_bus(bus.clone());
+    let mut sub = bus.subscribe(&[app_events::Category::Monitor]);
+    let th = thresholds(90.0, 90.0, 95.0);
+    for _ in 0..8 {
+        let hi = svc.evaluate_alerts(
+            "p1",
+            &snap_with(Some((97.0, Provenance::Estimated)), None),
+            &th,
+        );
+        assert!(hi.is_empty(), "alternating must never open, got {hi:?}");
+        let lo = svc.evaluate_alerts(
+            "p1",
+            &snap_with(Some((5.0, Provenance::Estimated)), None),
+            &th,
+        );
+        assert!(lo.is_empty(), "alternating must never close, got {lo:?}");
+    }
+    assert!(sub.try_recv().is_none(), "no events for alternating values");
+}
+
+#[test]
+fn mem_and_disk_alerts_evaluate_and_none_metrics_are_skipped() {
+    let bus = app_events::EventBus::new();
+    let svc = MonitorService::new_db_only().with_bus(bus.clone());
+    let mut sub = bus.subscribe(&[app_events::Category::Monitor]);
+    let th = thresholds(90.0, 90.0, 95.0);
+    // Memory: two consecutive breaches open a `mem` alert.
+    svc.evaluate_alerts(
+        "p1",
+        &snap_with(None, Some((92.0, Provenance::Estimated))),
+        &th,
+    );
+    let mem_open = svc.evaluate_alerts(
+        "p1",
+        &snap_with(None, Some((93.0, Provenance::Estimated))),
+        &th,
+    );
+    assert_eq!(mem_open.len(), 1);
+    assert!(
+        matches!(&mem_open[0], app_events::Event::Monitor(app_events::MonitorEvent::AlertOpened { metric, .. }) if metric == "mem")
+    );
+    // None metrics must not crash and must not evaluate.
+    let none_eval = svc.evaluate_alerts("p1", &snap_with(None, None), &th);
+    assert!(none_eval.is_empty());
+    // Disk: worst mount 97% ≥ 95 → after two polls opens `disk:/data`.
+    svc.evaluate_alerts("p2", &disk_snap("/data", 97), &th);
+    let disk_open = svc.evaluate_alerts("p2", &disk_snap("/data", 98), &th);
+    assert_eq!(disk_open.len(), 1);
+    assert!(
+        matches!(&disk_open[0], app_events::Event::Monitor(app_events::MonitorEvent::AlertOpened { metric, value_pct, .. }) if metric == "disk:/data" && *value_pct == 98.0)
+    );
+    let _ = sub.try_recv();
+}
