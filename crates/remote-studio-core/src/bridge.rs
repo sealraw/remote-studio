@@ -77,7 +77,14 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_nativeClose(
     _env: &mut JNIEnv,
     _class: JClass,
 ) {
+    // Reset EVERYTHING cached from the dying runtime: a stale PUMP_RX
+    // receiver is bound to the closed bus (eventPump would drain nothing
+    // forever), and stale MONITOR/AUTOMATION Arcs keep serving services
+    // dialing with the old Vault/Db clones.
     *RUNTIME.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    *PUMP_RX.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    *MONITOR.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    *AUTOMATION.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
 /// `coreVersion(): String`
@@ -2071,10 +2078,10 @@ fn monitor_service() -> app_errors::AppResult<Arc<crate::monitor::MonitorService
         }
     }
     let rt = take_runtime()?;
-    let svc = Arc::new(crate::monitor::MonitorService::new(
-        rt.db().clone(),
-        rt.vault_arc(),
-    ));
+    let svc = Arc::new(
+        crate::monitor::MonitorService::new(rt.db().clone(), rt.vault_arc())
+            .with_bus(rt.bus().clone()),
+    );
     let mut guard = MONITOR.lock().unwrap_or_else(|p| p.into_inner());
     if guard.is_none() {
         *guard = Some(svc.clone());
@@ -2238,10 +2245,10 @@ fn automation_service() -> app_errors::AppResult<Arc<crate::automation::Automati
         }
     }
     let rt = take_runtime()?;
-    let svc = Arc::new(crate::automation::AutomationService::new(
-        rt.db().clone(),
-        rt.vault_arc(),
-    ));
+    let svc = Arc::new(
+        crate::automation::AutomationService::new(rt.db().clone(), rt.vault_arc())
+            .with_settings(rt.settings().clone()),
+    );
     let mut guard = AUTOMATION.lock().unwrap_or_else(|p| p.into_inner());
     if guard.is_none() {
         *guard = Some(svc.clone());
@@ -2292,7 +2299,8 @@ fn snippet_json(s: &app_db::repo::automation::Snippet) -> serde_json::Value {
 fn run_json(r: &app_db::repo::automation::RunRow) -> serde_json::Value {
     serde_json::json!({
         "id": r.id, "snippetId": r.snippet_id, "profileId": r.profile_id,
-        "startedAtMs": r.started_at, "finishedAtMs": r.finished_at,
+        // Unix seconds (`now_unix` = as_secs); `AtS` names match the unit.
+        "startedAtS": r.started_at, "finishedAtS": r.finished_at,
         "exitCode": r.exit_code, "output": r.output, "truncated": r.truncated,
         "outcome": r.outcome.tag(),
     })
@@ -2542,7 +2550,10 @@ fn task_json(t: &crate::automation::ScheduledTask) -> serde_json::Value {
         "id": t.id, "snippetId": t.snippet_id, "profileId": t.profile_id,
         "intervalS": t.interval_s, "enabled": t.enabled,
         "allowScheduledDangerous": t.allow_scheduled_dangerous,
-        "lastRunAtMs": t.last_run_at, "nextRunAtMs": t.next_run_at,
+        // Unix SECONDS (repo/scheduler arithmetic is seconds — D-044); the
+        // `AtS` suffix matches `intervalS`. The old `*AtMs` names lied
+        // about the unit.
+        "lastRunAtS": t.last_run_at, "nextRunAtS": t.next_run_at,
     })
 }
 
@@ -2576,7 +2587,8 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_automationTasks<'local>(
 /// `automationTaskSave(json): String` — upsert; returns the saved row and
 /// starts the interval scheduler (idempotent) so the task actually fires.
 /// Wire contract: `{id?, snippetId, profileId, intervalS, enabled,
-/// allowScheduledDangerous}` (`lastRunAtMs`/`nextRunAtMs` are engine-owned).
+/// allowScheduledDangerous}` (`lastRunAtS`/`nextRunAtS` are engine-owned,
+/// unix seconds).
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "system" fn Java_dev_remotestudio_core_Core_automationTaskSave<'local>(
@@ -2641,13 +2653,11 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_automationTaskSave<'local
             .get("allowScheduledDangerous")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
-        // Engine-owned fields: repo persists these as given, so pass the
-        // supplied values only when editing an existing row.
-        last_run_at: parsed
-            .get("lastRunAtMs")
-            .and_then(serde_json::Value::as_i64),
+        // Engine-owned fields (unix seconds): repo persists these as given,
+        // so pass the supplied values only when editing an existing row.
+        last_run_at: parsed.get("lastRunAtS").and_then(serde_json::Value::as_i64),
         next_run_at: parsed
-            .get("nextRunAtMs")
+            .get("nextRunAtS")
             .and_then(serde_json::Value::as_i64)
             .unwrap_or(0),
     };

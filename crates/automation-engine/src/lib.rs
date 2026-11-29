@@ -53,8 +53,15 @@ pub fn substitute(
             }
             i = j + 1;
         } else {
-            out.push(bytes[i] as char);
+            // UTF-8 passthrough: copy the WHOLE character (lead byte plus
+            // its continuation bytes) verbatim — `bytes[i] as char` would
+            // Latin-1 re-encode multi-byte characters into mojibake.
+            let ch_start = i;
             i += 1;
+            while i < bytes.len() && (bytes[i] & 0xC0) == 0x80 {
+                i += 1;
+            }
+            out.push_str(&template[ch_start..i]);
         }
     }
     Ok(out)
@@ -94,9 +101,6 @@ pub struct RunResult {
     pub outcome: Outcome,
 }
 
-/// Executes one snippet on `profile_id` via a FRESH dial (D-021: TOFU
-/// pend→confirm→retry; automation runs are bounded, user-initiated — no
-/// parked handles).
 pub struct AutomationService {
     repo: AutomationRepo,
     db: app_db::Db,
@@ -105,6 +109,10 @@ pub struct AutomationService {
     rt: tokio::runtime::Runtime,
     /// Interval scheduler (P7-04). `None` until [`Self::start_scheduler`].
     scheduler: std::sync::Mutex<Option<scheduler::SchedulerHandle>>,
+    /// Settings engine when the embedder supplies one (bridge wiring does);
+    /// the scheduler reads `automation.timeout_ms` through it. `None` in
+    /// bare tests → scheduled runs fall back to the 30 s default.
+    settings: Option<settings_engine::SettingsEngine>,
 }
 
 impl AutomationService {
@@ -120,7 +128,15 @@ impl AutomationService {
             vault,
             rt,
             scheduler: std::sync::Mutex::new(None),
+            settings: None,
         }
+    }
+
+    /// Supplies the settings engine (bridge wiring); the scheduler reads
+    /// `automation.timeout_ms` through it at tick time.
+    pub fn with_settings(mut self, settings: settings_engine::SettingsEngine) -> Self {
+        self.settings = Some(settings);
+        self
     }
 
     pub fn repo(&self) -> &AutomationRepo {

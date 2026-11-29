@@ -365,8 +365,8 @@ object Core {
         val id: Long,
         val snippetId: String?,
         val profileId: String,
-        val startedAtMs: Long,
-        val finishedAtMs: Long?,
+        val startedAtS: Long,
+        val finishedAtS: Long?,
         val exitCode: Int?,
         val output: String,
         val truncated: Boolean,
@@ -381,8 +381,8 @@ object Core {
                 id = r.getLong("id"),
                 snippetId = if (r.isNull("snippetId")) null else r.getString("snippetId"),
                 profileId = r.getString("profileId"),
-                startedAtMs = r.getLong("startedAtMs"),
-                finishedAtMs = if (r.isNull("finishedAtMs")) null else r.getLong("finishedAtMs"),
+                startedAtS = r.getLong("startedAtS"),
+                finishedAtS = if (r.isNull("finishedAtS")) null else r.getLong("finishedAtS"),
                 exitCode = if (r.isNull("exitCode")) null else r.getInt("exitCode"),
                 output = r.getString("output"),
                 truncated = r.getBoolean("truncated"),
@@ -399,8 +399,8 @@ object Core {
         val intervalS: Long,
         val enabled: Boolean,
         val allowScheduledDangerous: Boolean,
-        val lastRunAtMs: Long?,
-        val nextRunAtMs: Long,
+        val lastRunAtS: Long?,
+        val nextRunAtS: Long,
     )
 
     fun parseAutomationTasks(raw: String): List<TaskRow> {
@@ -414,8 +414,8 @@ object Core {
                 intervalS = t.getLong("intervalS"),
                 enabled = t.getBoolean("enabled"),
                 allowScheduledDangerous = t.getBoolean("allowScheduledDangerous"),
-                lastRunAtMs = if (t.isNull("lastRunAtMs")) null else t.getLong("lastRunAtMs"),
-                nextRunAtMs = t.getLong("nextRunAtMs"),
+                lastRunAtS = if (t.isNull("lastRunAtS")) null else t.getLong("lastRunAtS"),
+                nextRunAtS = t.getLong("nextRunAtS"),
             )
         }
     }

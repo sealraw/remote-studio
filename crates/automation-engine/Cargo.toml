@@ -22,3 +22,4 @@ app-events = { workspace = true }
 secrecy = { workspace = true }
 tempfile = "3.23.0"
 tokio = { workspace = true, features = ["full"] }
+remote-studio-core = { path = "../remote-studio-core" }

@@ -169,10 +169,11 @@ pub struct MonitorService {
 
 impl MonitorService {
     /// Creates the service with the default poll interval.
-    /// Creates the service with the default poll interval.
     pub fn new(db: Db, vault: Arc<Vault>) -> Self {
         Self::with_interval(db, vault, DEFAULT_POLL_INTERVAL)
     }
+
+    /// Creates the service with an explicit minimum interval (tests).
     pub fn with_interval(db: Db, vault: Arc<Vault>, min_interval: Duration) -> Self {
         Self::build(db, vault, min_interval, None)
     }
@@ -394,12 +395,16 @@ impl MonitorService {
         snap: &monitor_engine::Snapshot,
         thresholds: &AlertThresholds,
     ) -> Vec<app_events::Event> {
-        // Worst disk row: any mount ≥ threshold breaches (None = no rows).
-        let disk_worst = snap
-            .disk_rows
-            .iter()
-            .max_by_key(|r| r.capacity_pct)
-            .map(|r| (r.capacity_pct as f64, format!("disk:{}", r.mount)));
+        // EVERY mount is its own FSM key (D-045): evaluating only the worst
+        // row would freeze the other mounts' phases — a `/` alert could
+        // never close while `/data` stays the maximum.
+        let disk_candidates = snap.disk_rows.iter().map(|r| {
+            (
+                format!("disk:{}", r.mount),
+                Some(r.capacity_pct as f64),
+                thresholds.disk_pct,
+            )
+        });
         let candidates: Vec<(String, Option<f64>, f64)> = vec![
             (
                 "cpu".into(),
@@ -413,7 +418,7 @@ impl MonitorService {
             ),
         ]
         .into_iter()
-        .chain(disk_worst.map(|(v, key)| (key, Some(v), thresholds.disk_pct)))
+        .chain(disk_candidates)
         .collect();
 
         let mut phases = self.alert_phases.lock().unwrap_or_else(|p| p.into_inner());

@@ -3,6 +3,23 @@
 Work log of the autonomous execution agent. Commands, evidence, problems, remaining work.
 
 ---
+## A-36 — 2026-11-30 — P7-05 independent review: 7 fixes applied, 1 finding rejected with evidence
+
+**Trigger:** reviewer subagent (job P7Review, ~63 min) audited commit `9490bd0`.
+
+**Fixed (7):**
+1. **BLOCKER** `bridge::monitor_service()` never attached the bus — `.with_bus(rt.bus())` added; shipped app now emits alerts (tests passed only because they wired their own bus).
+2. **MAJOR** `nativeClose` stale globals — now resets `RUNTIME`, `PUMP_RX`, `MONITOR`, `AUTOMATION`; closes the "eventPump returns `[]` forever after activity recreation" hole (dead-bus receiver `try_recv` → `Err(Closed)` → pump break).
+3. **MAJOR** `substitute()` Latin-1 re-encoding — UTF-8 passthrough (lead + continuation bytes copied verbatim); test `substitute_passes_utf8_through` pins `“café” → ✓ путь`.
+4. **MINOR→real** scheduler timeout `MIN_TIMEOUT_MS.max(1_000)` tautology — scheduled runs now read `automation.timeout_ms` via `AutomationService::with_settings` (plain value; `SettingsEngine` clone is Arc-backed); default 30 000 when settings absent; test `scheduled_run_uses_timeout_from_settings` (real sshd, `sleep 2` completes under a 5 000 ms setting).
+5. **MINOR** disk alerting evaluated only the worst `disk_rows` row — now every mount is its own FSM key (D-045); test `every_mount_evaluates_and_closes_independently` (`/` opens/closes/reopens while `/data` is the worst row throughout).
+6. **MINOR** wire fields `startedAtMs/finishedAtMs/lastRunAtMs/nextRunAtMs` carried unix SECONDS — renamed `*AtS` (matches `intervalS`); Kotlin `startedAtMs / 1000` display removed (was rendering 1970-era timestamps); zero `*AtMs` remain (grep).
+7. **NIT** duplicated doc line on `MonitorService::new`; `with_interval` doc restored.
+
+**Rejected as FALSE POSITIVE (finding 6):** reviewer claimed task ids were `"task-{now_ms}…{snippet_id}"` built via `Value` interpolation. Exhaustive search — `git log -S`, `git show` grep across all 5 commits (`521e8ed`, `9eba62a`, `d041c79`, `9d8dfff`, `577f626`, `9490bd0`), working tree — found no such code. The only task-id generator is `new_task_id()` = `format!("task-{:016x}", urandom)` (`crates/app-db/src/repo/automation.rs:424-429`); snippet ids are uuid-v4-shaped urandom (same file:128-139). No change made.
+
+**Gates:** fmt clean; clippy `-D warnings` clean; workspace **391 passed / 0 FAILED across 67 suites** (378 + 3 new regression tests); `assembleDebug` + `build-android.sh` exit 0 (APK 73,908,256 B); `nm -D`: 68 `Core_*` exports on arm64-v8a + x86_64.
+
 ## A-35 — 2026-11-29 — P7-05: alert thresholds + hysteresis + notifications (and the eventPump dropped-events defect)
 
 **Delivered:**

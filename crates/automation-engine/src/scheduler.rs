@@ -119,7 +119,14 @@ impl AutomationService {
         // substitution errors are caller errors and record nothing, so we
         // record an explicit skipped row to keep the schedule auditable).
         let vars = std::collections::HashMap::new();
-        let timeout = crate::MIN_TIMEOUT_MS.max(1_000);
+        // Scheduled runs honor the user's `automation.timeout_ms` through
+        // the engine's settings (30 s default when the embedder supplied
+        // none) — a schedule cannot prompt, but it must not hardcode a
+        // 1 s ceiling that turns every real job into TimedOut.
+        let timeout = match self.settings.as_ref() {
+            Some(s) => self.timeout_from_settings(s),
+            None => 30_000,
+        };
         if let Err(e) = self
             .run(&task.profile_id, &snippet, &vars, timeout, dangerous)
             .await

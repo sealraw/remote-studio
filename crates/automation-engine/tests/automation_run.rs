@@ -457,3 +457,62 @@ fn now_unix_test() -> i64 {
         .unwrap()
         .as_secs() as i64
 }
+
+// ---------- P7-05 review fixes: settings-driven scheduled timeout, UTF-8 ----------
+
+fn test_settings(db: app_db::Db) -> settings_engine::SettingsEngine {
+    settings_engine::SettingsEngine::new(
+        db,
+        app_events::EventBus::new(),
+        remote_studio_core::settings_defs::builtin_defs(),
+    )
+    .unwrap()
+}
+
+/// The scheduler must honor `automation.timeout_ms` (review P2: the old
+/// hardcoded `MIN_TIMEOUT_MS.max(1_000)` ceiling turned every real scheduled
+/// job into TimedOut while the identical manual run honored the setting).
+#[test]
+fn scheduled_run_uses_timeout_from_settings() {
+    let f = sshd_fixture();
+    let db = f.db.clone();
+    let settings = test_settings(db.clone());
+    // Global scope ignores the key; the engine reads the Global tier.
+    settings
+        .set(
+            settings_engine::Scope::Global,
+            settings_engine::ScopeKey::Profile(String::new()),
+            "automation.timeout_ms",
+            &serde_json::json!({"t":"int","v":5000}),
+        )
+        .unwrap();
+    let svc = AutomationService::new(f.db.clone(), f.vault.clone()).with_settings(settings);
+    let repo = AutomationRepo::new(f.db.clone());
+    repo.snippet_save(&snippet("slp1", "sleep 2; echo done-slow", false))
+        .unwrap();
+    repo.task_save(&task("slp1", 60, now_unix_test() - 10, false))
+        .unwrap();
+    assert_eq!(block_tick(&svc), 1);
+    let runs = repo.runs_recent(10).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        runs[0].outcome,
+        Outcome::Completed,
+        "2 s job completes under the 5 s setting (TimedOut under the old hardcoded 1 s)"
+    );
+    assert!(runs[0].output.contains("done-slow"));
+}
+
+/// Multi-byte UTF-8 outside `${…}` must pass through byte-exact (review P1:
+/// `bytes[i] as char` Latin-1 re-encoded every non-ASCII character).
+#[test]
+fn substitute_passes_utf8_through() {
+    let vars: HashMap<String, String> = HashMap::new();
+    let out = substitute("echo “café” → ✓ && grep 'путь'", &vars).unwrap();
+    assert_eq!(out, "echo “café” → ✓ && grep 'путь'");
+    // With a variable between two multi-byte literals.
+    let mut vars = HashMap::new();
+    vars.insert("dir".to_string(), "/data".to_string());
+    let out = substitute("ls “${dir}/café”", &vars).unwrap();
+    assert_eq!(out, "ls “/data/café”");
+}

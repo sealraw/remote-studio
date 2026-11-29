@@ -1347,7 +1347,7 @@ private fun AutomationScreen(profileId: String, onClose: () -> Unit) {
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         )
                         Text(
-                            "@${r.startedAtMs / 1000}",
+                            "@${r.startedAtS}",
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         )
                     }
@@ -1377,8 +1377,8 @@ private fun AutomationScreen(profileId: String, onClose: () -> Unit) {
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Text(
-                            "next @${t.nextRunAtMs}" +
-                                (t.lastRunAtMs?.let { "  last @$it" } ?: "") +
+                            "next @${t.nextRunAtS}" +
+                                (t.lastRunAtS?.let { "  last @$it" } ?: "") +
                                 if (t.allowScheduledDangerous) "  ⚠ auto-dangerous" else "",
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         )

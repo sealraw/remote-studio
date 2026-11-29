@@ -426,3 +426,54 @@ fn mem_and_disk_alerts_evaluate_and_none_metrics_are_skipped() {
     );
     let _ = sub.try_recv();
 }
+
+/// Review P2 fix: EVERY mount is its own FSM key. The old worst-row-only
+/// evaluator froze `/`'s phase while `/data` was the maximum — `/`'s alert
+/// could never close.
+#[test]
+fn every_mount_evaluates_and_closes_independently() {
+    let svc = MonitorService::new_db_only();
+    let th = thresholds(90.0, 90.0, 95.0);
+
+    fn rows(r1: (u8, &str), r2: (u8, &str)) -> monitor_engine::Snapshot {
+        let mk = |(pct, mount): (u8, &str)| monitor_engine::DiskRow {
+            fs: "/dev/sda1".into(),
+            total_kib: 1000,
+            used_kib: pct as u64 * 10,
+            free_kib: (100 - pct as u64) * 10,
+            capacity_pct: pct,
+            mount: mount.into(),
+            provenance: Provenance::Measured,
+        };
+        monitor_engine::Snapshot {
+            cpu_pct: None,
+            load1: None,
+            mem_used_pct: None,
+            disk_rows: vec![mk(r1), mk(r2)],
+            net_rx_bps: None,
+            collected_at: std::time::Instant::now(),
+        }
+    }
+
+    // `/` 96% (breaching) while `/data` 98% (breaching, the worst row).
+    // The old code evaluated ONLY disk:/data → disk:/ stayed Idle forever.
+    svc.evaluate_alerts("p3", &rows((96, "/"), (98, "/data")), &th);
+    svc.evaluate_alerts("p3", &rows((96, "/"), (98, "/data")), &th);
+    // `/` recovers (two consecutive below) while `/data` stays high.
+    svc.evaluate_alerts("p3", &rows((10, "/"), (98, "/data")), &th);
+    let close_slash = svc.evaluate_alerts("p3", &rows((10, "/"), (98, "/data")), &th);
+    assert_eq!(close_slash.len(), 1);
+    assert!(
+        matches!(&close_slash[0], app_events::Event::Monitor(app_events::MonitorEvent::AlertClosed { metric, .. }) if metric == "disk:/"),
+        "`/` must CLOSE after two below polls even while `/data` is the worst row, got {close_slash:?}"
+    );
+    // `/data` never evaluated below threshold → never emitted an event.
+    // `/` breaches again: opens after two consecutive polls, independently.
+    svc.evaluate_alerts("p3", &rows((97, "/"), (98, "/data")), &th);
+    let reopen = svc.evaluate_alerts("p3", &rows((97, "/"), (98, "/data")), &th);
+    assert_eq!(reopen.len(), 1);
+    assert!(
+        matches!(&reopen[0], app_events::Event::Monitor(app_events::MonitorEvent::AlertOpened { metric, .. }) if metric == "disk:/"),
+        "`/` must open again independently of `/data`, got {reopen:?}"
+    );
+}
