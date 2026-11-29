@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
@@ -73,6 +74,7 @@ private sealed interface Screen {
     data class Vnc(val profileId: String) : Screen
     data class Rdp(val profileId: String) : Screen
     data class Tunnels(val profileId: String) : Screen
+    data class Monitor(val profileId: String) : Screen
 }
 
 @Composable
@@ -99,6 +101,7 @@ private fun AppRoot() {
                 onOpenVnc = { pid -> screen = Screen.Vnc(pid) },
                 onOpenRdp = { pid -> screen = Screen.Rdp(pid) },
                 onTunnels = { pid -> screen = Screen.Tunnels(pid) },
+                onMonitor = { pid -> screen = Screen.Monitor(pid) },
                 onKnownHosts = { screen = Screen.KnownHosts },
                 onBack = { screen = Screen.Home },
             )
@@ -120,6 +123,10 @@ private fun AppRoot() {
                 onClose = { screen = Screen.Profiles },
             )
             is Screen.Diagnostics -> DiagnosticsScreen(onClose = { screen = Screen.Home })
+            is Screen.Monitor -> MonitorScreen(
+                profileId = s.profileId,
+                onClose = { screen = Screen.Profiles },
+            )
         }
         else -> Text("core error: vault status $vaultStatus")
     }
@@ -196,6 +203,7 @@ private fun ProfilesScreen(
     onOpenVnc: (String) -> Unit,
     onOpenRdp: (String) -> Unit,
     onTunnels: (String) -> Unit,
+    onMonitor: (String) -> Unit,
     onKnownHosts: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -249,6 +257,7 @@ private fun ProfilesScreen(
             }) { Text("${p.name} — ${p.protocol} ${p.host}:${p.port}") }
             if (p.protocol == "ssh") {
                 OutlinedButton(onClick = { onTunnels(p.id) }) { Text("Tunnels…") }
+                OutlinedButton(onClick = { onMonitor(p.id) }) { Text("Monitor…") }
             }
         }
         Text("New host (password auth)", style = MaterialTheme.typography.titleMedium)
@@ -953,6 +962,132 @@ private fun DiagnosticsScreen(onClose: () -> Unit) {
                 output,
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
             )
+        }
+    }
+}
+
+/**
+ * P7-01: live monitor screen. Polls the composite snapshot through the core;
+ * every number keeps its provenance tag (Measured/Estimated/Unavailable) and
+ * `Unavailable` is shown as "—" — the UI never fabricates values (spec §11).
+ */
+private fun provLabel(prov: String): String = when (prov) {
+    "measured" -> "measured"
+    "estimated" -> "est."
+    else -> "n/a"
+}
+
+@Composable
+private fun provBadge(prov: String) {
+    Text(
+        "[${provLabel(prov)}]",
+        style = MaterialTheme.typography.labelSmall,
+        color = if (prov == "unavailable") MaterialTheme.colorScheme.error
+        else MaterialTheme.colorScheme.primary,
+    )
+}
+
+/** Ring buffer of the last N samples, rendered as a plain polyline. */
+@Composable
+private fun Sparkline(samples: List<Double>, label: String, unit: String, prov: String?) {
+    Column {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.titleSmall)
+            if (prov != null) provBadge(prov)
+            val last = samples.lastOrNull()
+            Text(
+                if (last == null) "—" else String.format("%.1f%s", last, unit),
+                style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
+            )
+        }
+        val line = androidx.compose.material3.MaterialTheme.colorScheme.primary
+        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxWidth().height(56.dp)) {
+            if (samples.size < 2) return@Canvas
+            val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 6f)
+            val maxV = (samples.max() * 1.2f).coerceAtLeast(1.0)
+            val step = size.width / (samples.size - 1)
+            val path = androidx.compose.ui.graphics.Path()
+            samples.forEachIndexed { i, v ->
+                val x = i * step
+                val y = size.height - (v / maxV * size.height).toFloat()
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(path, color = line, style = stroke)
+        }
+    }
+}
+
+@Composable
+private fun MonitorScreen(profileId: String, onClose: () -> Unit) {
+    var snap by remember { mutableStateOf<Core.MonitorSnapshot?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val cpuHist = remember { ArrayDeque<Double>() }
+    val memHist = remember { ArrayDeque<Double>() }
+    val netHist = remember { ArrayDeque<Double>() }
+    val scope = rememberCoroutineScope()
+
+    fun pollOnce() {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { Core.monitorPoll(profileId) }
+            }
+            result.onSuccess { raw ->
+                error = null
+                if (raw != null) {
+                    val s = Core.parseMonitorSnapshot(raw)
+                    snap = s
+                    s.cpuPct?.let { m ->
+                        cpuHist.addLast(m.v); if (cpuHist.size > 40) cpuHist.removeFirst()
+                    }
+                    s.memUsedPct?.let { m ->
+                        memHist.addLast(m.v); if (memHist.size > 40) memHist.removeFirst()
+                    }
+                    s.netRxBps?.let { m ->
+                        netHist.addLast(m.v); if (netHist.size > 40) netHist.removeFirst()
+                    }
+                }
+            }.onFailure { e -> error = e.message }
+        }
+    }
+
+    LaunchedEffect(profileId) {
+        while (true) {
+            pollOnce()
+            kotlinx.coroutines.delay(5_000)
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Monitor", style = MaterialTheme.typography.titleLarge)
+            OutlinedButton(onClick = onClose) { Text("Back") }
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        Sparkline(cpuHist.toList(), "CPU %", "%", snap?.cpuPct?.prov)
+        Sparkline(memHist.toList(), "Memory %", "%", snap?.memUsedPct?.prov)
+        Sparkline(netHist.toList(), "Net RX", " B/s", snap?.netRxBps?.prov)
+        Text("Load 1: " + (snap?.load1?.let { String.format("%.2f", it.v) } ?: "—") +
+            (snap?.load1?.let { " [${provLabel(it.prov)}]" } ?: ""), style = MaterialTheme.typography.bodyMedium)
+        Text("Disks", style = MaterialTheme.typography.titleSmall)
+        val disks = snap?.disks.orEmpty()
+        if (disks.isEmpty()) {
+            Text("— no disk data —", style = MaterialTheme.typography.bodySmall)
+        } else {
+            disks.forEach { d ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("${d.mount} (${d.fs})", style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            String.format("%.0f%% of %d MiB", d.capacityPct, d.totalKib / 1024),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        )
+                        provBadge(d.prov)
+                    }
+                }
+            }
         }
     }
 }

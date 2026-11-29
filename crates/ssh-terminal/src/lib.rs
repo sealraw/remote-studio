@@ -69,6 +69,75 @@ pub enum Startup {
     Exec(String),
 }
 
+/// Result of a raw exec: exit status (verbatim, never clamped) + the
+/// collected stdout/stderr bytes. Used by parsers (monitor, automation) —
+/// PTY-grid exec would wrap 80-col output and corrupt tabular data.
+pub struct ExecOutcome {
+    pub code: Option<u32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// Runs `command` over a fresh non-PTY session channel on the parked
+/// `handle`, collecting stdout/stderr verbatim (bounded `max_bytes` each;
+/// excess is dropped, the cap is surfaced by the caller when it matters).
+/// Waits for the real `ExitStatus`; Eof can precede it on the wire
+/// (OpenSSH order: data, EOF, EXIT_STATUS, CLOSE) so EOF does NOT end the
+/// wait. The handle is only borrowed — the caller keeps it for reuse.
+pub async fn exec_raw(
+    handle: &mut Handle<SshHandler>,
+    command: &str,
+    max_bytes: usize,
+) -> AppResult<ExecOutcome> {
+    let mut channel = handle.channel_open_session().await.map_err(|e| {
+        AppError::new(
+            ErrorCode::ConnectFailed,
+            format!("exec channel open failed: {e}"),
+        )
+    })?;
+    channel
+        .exec(false, command.as_bytes().to_vec())
+        .await
+        .map_err(|e| {
+            AppError::new(
+                ErrorCode::ConnectFailed,
+                format!("exec request failed: {e}"),
+            )
+        })?;
+
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let mut code = None;
+    loop {
+        match channel.wait().await {
+            Some(ChannelMsg::Data { data }) => {
+                if stdout.len() < max_bytes {
+                    let take = (max_bytes - stdout.len()).min(data.len());
+                    stdout.extend_from_slice(&data[..take]);
+                }
+            }
+            Some(ChannelMsg::ExtendedData { data, .. }) => {
+                if stderr.len() < max_bytes {
+                    let take = (max_bytes - stderr.len()).min(data.len());
+                    stderr.extend_from_slice(&data[..take]);
+                }
+            }
+            Some(ChannelMsg::ExitStatus { exit_status }) => {
+                code = Some(exit_status);
+            }
+            // EOF = no more data; the exit status may still follow.
+            Some(ChannelMsg::Eof) => {}
+            Some(ChannelMsg::Close) | None => break,
+            _ => {}
+        }
+    }
+    Ok(ExecOutcome {
+        code,
+        stdout,
+        stderr,
+    })
+}
+
 /// A live PTY terminal session bound to one SSH session id.
 pub struct TerminalSession {
     pub session_id: String,

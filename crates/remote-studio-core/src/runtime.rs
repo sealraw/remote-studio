@@ -24,6 +24,7 @@ pub struct Runtime {
     tunnel_manager: Arc<tunnel_manager::TunnelManager>,
     vnc_service: Arc<crate::vnc::VncService>,
     rdp_service: Arc<crate::rdp::RdpService>,
+    monitor: Arc<crate::monitor::MonitorService>,
 }
 
 impl Runtime {
@@ -72,6 +73,16 @@ impl Runtime {
             ReconnectPolicy::default(),
         )?;
         let tunnel_manager = Arc::new(tunnel_manager::TunnelManager::new(db.clone()));
+        // Monitor service (P7-01). ONE service per runtime: it owns the
+        // parked per-profile SSH handles, so rebuilding it per getter call
+        // would drop every parked handle and force a full re-dial per poll.
+        // The `monitoring.poll_interval_s` setting remains a UI poll-cadence
+        // knob (Kotlin LaunchedEffect); suppression uses the service's own
+        // min_interval (default 5 s).
+        let monitor = Arc::new(crate::monitor::MonitorService::new(
+            db.clone(),
+            vault.clone(),
+        ));
         Ok(Self {
             db,
             bus,
@@ -82,7 +93,14 @@ impl Runtime {
             tunnel_manager,
             vnc_service,
             rdp_service,
+            monitor,
         })
+    }
+    /// Monitor service (P7-01): snapshot polling with provenance. The same
+    /// instance is returned every call — its parked handles must survive
+    /// across polls (a fresh service would re-dial per poll).
+    pub fn monitor(&self) -> Arc<crate::monitor::MonitorService> {
+        self.monitor.clone()
     }
 
     /// Database handle (for repos that need direct access).
@@ -229,6 +247,20 @@ mod runtime_tests {
             .get_effective(None, None, "terminal.font.size")
             .unwrap();
         assert_eq!(eff.value, serde_json::json!({"t":"int","v":14}));
+        // P7-01: the monitor getter returns the SAME service every call —
+        // its parked per-profile handles must survive across polls.
+        let m1 = rt.monitor();
+        let m2 = rt.monitor();
+        assert!(
+            Arc::ptr_eq(&m1, &m2),
+            "monitor() must not rebuild the service (would drop parked handles)"
+        );
+        // The poll-interval setting def exists with its 5 s default.
+        let poll = rt
+            .settings()
+            .get_effective(None, None, "monitoring.poll_interval_s")
+            .unwrap();
+        assert_eq!(poll.value, serde_json::json!({"t":"int","v":5}));
     }
 
     #[test]

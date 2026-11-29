@@ -2042,3 +2042,85 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_netTls<'local>(
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// P7-01 additions: monitoring (composite poll over the parked SSH session).
+// Provenance-honest JSON: every metric carries its class tag; Unavailable
+// is rendered as such — the bridge never fabricates numbers.
+// ---------------------------------------------------------------------------
+
+static MONITOR: Mutex<Option<Arc<crate::monitor::MonitorService>>> = Mutex::new(None);
+
+fn monitor_service() -> app_errors::AppResult<Arc<crate::monitor::MonitorService>> {
+    {
+        let guard = MONITOR.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(svc) = guard.as_ref() {
+            return Ok(svc.clone());
+        }
+    }
+    let rt = take_runtime()?;
+    let svc = Arc::new(crate::monitor::MonitorService::new(
+        rt.db().clone(),
+        rt.vault_arc(),
+    ));
+    let mut guard = MONITOR.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.is_none() {
+        *guard = Some(svc.clone());
+    }
+    Ok(guard.clone().expect("just set"))
+}
+
+/// Serializes one snapshot to provenance-honest JSON.
+fn snapshot_json(s: &monitor_engine::Snapshot) -> serde_json::Value {
+    let cls = |c: &Option<(f64, monitor_engine::Provenance)>| {
+        c.as_ref()
+            .map(|(v, p)| serde_json::json!({"v": v, "prov": p.tag()}))
+    };
+    serde_json::json!({
+        "cpuPct": cls(&s.cpu_pct),
+        "load1": cls(&s.load1),
+        "memUsedPct": cls(&s.mem_used_pct),
+        "netRxBps": cls(&s.net_rx_bps),
+        "disks": s.disk_rows.iter().map(|d| serde_json::json!({
+            "fs": d.fs, "totalKib": d.total_kib, "usedKib": d.used_kib,
+            "freeKib": d.free_kib, "capacityPct": d.capacity_pct,
+            "mount": d.mount, "prov": d.provenance.tag(),
+        })).collect::<Vec<_>>(),
+        "collectedAtMs": s.collected_at.elapsed().as_millis() as u64,
+        "ageMs": s.collected_at.elapsed().as_millis() as u64,
+    })
+}
+
+/// `monitorPoll(profileId): String` — one provenance-classified snapshot.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_monitorPoll<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    profile_id: JString,
+) -> JString<'local> {
+    let pid = match env.get_string(&profile_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "monitorPoll: bad profile id");
+            return null_jstring();
+        }
+    };
+    let svc = match monitor_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    match svc.poll(&pid, &connection_manager::profile::TimeoutConfig::default()) {
+        Ok(snap) => jstring_from(
+            env,
+            &serde_json::to_string(&snapshot_json(&snap)).unwrap_or_else(|_| "{}".into()),
+        ),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}

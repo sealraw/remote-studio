@@ -261,3 +261,15 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - **Selected:** defer the serial console to Phase 7 (USB host plumbing is a prerequisite that Phase 6 cannot test end-to-end). The proven bionic call chain and the `extern "C"` `ptsname_r` declaration are recorded here so Phase 7 starts from facts, not a fresh probe.
 - **Rejected:** shipping a serial feature that can only ever return PermissionDenied on every reachable device (dishonest "TESTED" matrix row); emulating a serial device over a pty and calling it serial (mock-tier lie).
 - **Date:** 2026-11-29.
+
+## D-039 — `read_ms = 0` means NO inactivity disconnect; keepalive guards liveness instead
+- **Context:** P7-01 monitor polls kept failing with "exec channel open failed: Channel send error" ~one poll interval apart. `SshEngine::client_config` had `inactivity_timeout = max(read_ms, 5 s)` — with the profile default `read_ms = 0` ("no read deadline") that became a hard 5-second idle teardown. russh 0.65 only resets the inactivity timer while `!keepalive_elapsed` (keepalive interval 30 s), so a parked handle died ~35 s after its last traffic regardless of keepalives. Fast-polling tests (500 ms/1.2 s) never exposed it; only the on-demand process list did.
+- **Selected:** `read_ms == 0` → `inactivity_timeout: None`. Liveness stays guarded by the keepalive (interval + `keepalive_max = 3`): a dead peer drops within ~3 missed keepalives. A nonzero `read_ms` still caps a single read, unchanged.
+- **Rejected:** raising the floor (e.g. `max(read_ms, 120 s)`) — keeps a magic idle kill for parked handles (monitor, tunnels, automation) that must survive idle; disabling keepalive — would let dead peers linger forever.
+- **Date:** 2026-11-29.
+
+## D-040 — `Runtime::monitor()` returns the same `MonitorService` instance on every call; `monitoring.poll_interval_s` is a UI poll-cadence knob only
+- **Context:** an early draft rebuilt `MonitorService` inside the getter whenever the setting ≠ 5 s. The service OWNS the parked per-profile russh handles; a rebuild silently dropped every one of them → full TCP+auth re-dial per poll, and the two poll paths (UI cadence vs service suppression) fought over which interval was "real".
+- **Selected:** the getter clones a single `Arc` created at `Runtime::init` (ptr-equality asserted in `init_wires_all_services`). Service-level back-to-back suppression uses the service's own `min_interval` (default 5 s); `monitoring.poll_interval_s` tunes the Kotlin `LaunchedEffect` cadence — clamped 2–600 by the settings def, so stored junk cannot force a 0-second hammer.
+- **Rejected:** making the setting live-resize the service's suppression window — requires swapping the interval under locked states or rebuilding the service (both reintroduce the handle-drop bug) for no observable gain, since suppression already guarantees ≤1 round trip per interval.
+- **Date:** 2026-11-29.

@@ -21,7 +21,9 @@ ssh-terminal = { path = "../ssh-terminal" }
 vnc-engine = { path = "../vnc-engine" }
 rdp-engine = { workspace = true }
 tunnel-manager = { workspace = true }
+monitor-engine = { path = "../monitor-engine" }
 net-diagnostics = { path = "../net-diagnostics" }
+russh = { version = "0.65.4", default-features = false, features = ["ring", "flate2"] }
 ironrdp-async = "0.12"
 ironrdp-pdu = "0.11"
 ironrdp-input = "0.9"
@@ -44,4 +46,5 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "macros"
 rdp-engine = { workspace = true }
 rfb-protocol = { path = "../rfb-protocol" }
 app-events.workspace = true
+monitor-engine = { path = "../monitor-engine" }
 secrecy.workspace = true

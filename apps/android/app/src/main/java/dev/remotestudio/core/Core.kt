@@ -91,6 +91,9 @@ object Core {
     external fun netDns(name: String): String?
     external fun netTls(host: String, port: Int, optsJson: String): String?
 
+    // Monitoring (P7-01)
+    external fun monitorPoll(profileId: String): String?
+
     /** Initializes the core runtime against the app-private data dir. */
     fun init(dataDir: String) {
         val handle = nativeInit(dataDir)
@@ -232,5 +235,58 @@ object Core {
         val raw = sftpEnqueueTransfer(profileId, direction, remotePath, localPath, overwrite, resume)
             ?: throw CoreException("sftpEnqueueTransfer failed")
         return JSONObject(raw).getString("id")
+    }
+
+    // Monitoring (P7-01): provenance-tagged snapshot parsing.
+    /** Provenance-tagged metric: value + how it was obtained. */
+    data class Metric(val v: Double, val prov: String)
+
+    /** One filesystem row from `df`. */
+    data class DiskRow(
+        val fs: String,
+        val totalKib: Long,
+        val usedKib: Long,
+        val freeKib: Long,
+        val capacityPct: Double,
+        val mount: String,
+        val prov: String,
+    )
+
+    /** Provenance-honest composite snapshot from monitorPoll(). */
+    data class MonitorSnapshot(
+        val cpuPct: Metric?,
+        val load1: Metric?,
+        val memUsedPct: Metric?,
+        val netRxBps: Metric?,
+        val disks: List<DiskRow>,
+        val ageMs: Long,
+    )
+
+    private fun metric(o: JSONObject?): Metric? =
+        o?.takeIf { it.has("v") && !it.isNull("v") }
+            ?.let { Metric(it.getDouble("v"), it.getString("prov")) }
+
+    fun parseMonitorSnapshot(raw: String): MonitorSnapshot {
+        val o = JSONObject(raw)
+        val disks = o.getJSONArray("disks")
+        return MonitorSnapshot(
+            cpuPct = metric(o.optJSONObject("cpuPct")),
+            load1 = metric(o.optJSONObject("load1")),
+            memUsedPct = metric(o.optJSONObject("memUsedPct")),
+            netRxBps = metric(o.optJSONObject("netRxBps")),
+            disks = (0 until disks.length()).map { i ->
+                val d = disks.getJSONObject(i)
+                DiskRow(
+                    fs = d.getString("fs"),
+                    totalKib = d.getLong("totalKib"),
+                    usedKib = d.getLong("usedKib"),
+                    freeKib = d.getLong("freeKib"),
+                    capacityPct = d.getDouble("capacityPct"),
+                    mount = d.getString("mount"),
+                    prov = d.getString("prov"),
+                )
+            },
+            ageMs = o.getLong("ageMs"),
+        )
     }
 }

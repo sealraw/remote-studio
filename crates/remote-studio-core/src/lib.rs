@@ -4,6 +4,7 @@
 //! runtime shared by bridge and host tests.
 
 pub mod bridge;
+pub mod monitor;
 pub mod rdp;
 pub mod runtime;
 pub mod settings_defs;

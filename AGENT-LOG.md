@@ -4,6 +4,23 @@ Work log of the autonomous execution agent. Commands, evidence, problems, remain
 
 ---
 
+## A-32 — 2026-11-29 — P7-01: monitoring dashboard wiring (MonitorService + JNI + Kotlin sparklines)
+
+**Delivered:**
+- `remote_studio_core::monitor::MonitorService` (new `src/monitor.rs`): ONE parked russh `Handle` per profile (tokio-Mutex `HashMap<String, MonitorState>`; fresh dial on first use, `ConnectFailed` drops state for re-dial, dial failure returns before caching); `poll()` = one `composite_command()` round trip with back-to-back suppression (results INCLUDING errors cached for `min_interval`); `MonitorState::apply_deltas` — CPU tick + net counter deltas vs the previous sample (first successful poll → honest `Unavailable` CPU, later → `Estimated`), staleness via `Snapshot::classify`; `snapshot_json()` for JNI with a `prov` tag on every metric field.
+- `ssh_terminal::exec_raw` — non-PTY exec primitive over the parked handle (fresh session channel, verbatim stdout/stderr capped 1 MiB, real `ExitStatus`; EOF does not end the wait, Close/None does). The P2-03 PTY-grid exec renders 80-col-wrapped output and cannot serve parsers.
+- ssh-engine fix (D-039): `read_ms=0` → `inactivity_timeout: None` — the old `max(read_ms, 5 s)` coerced the profile default into a 5 s idle teardown that killed parked handles ~35 s into idle (russh only resets the timer while `!keepalive_elapsed`); keepalive still guards liveness.
+- D-040: `Runtime::monitor()` returns the SAME Arc every call (ptr-eq asserted in `init_wires_all_services` + `monitoring.poll_interval_s` default check); setting def Int 2–600 default 5 Global+Server Immediate.
+- JNI `monitorPoll` + Kotlin `Core.kt` parser (`Metric`/`DiskRow`/`MonitorSnapshot`) + `MonitorScreen` (CPU/Memory/Net-RX Canvas sparklines, 40-sample ring buffers, prov badges, disk table, 5 s LaunchedEffect loop honoring `monitoring.poll_interval_s`) + ProfilesScreen "Monitor…" route.
+
+**Tests (RED → GREEN):** `tests/monitor_service.rs` 4/4 vs the REAL sshd fixture — real composite poll with provenance assertions, back-to-back suppression, unknown-profile → NotFound, staleness flip; TOFU pend→confirm on first dial (D-021). RED was proven (missing `MonitorService` symbols) before implementation. Workspace 363 passed / 0 FAILED.
+
+**Problems hit & fixed:**
+- Parked-handle death (above) — root-caused via sshd logs + keepalive/inactivity timing, not guessed.
+- `mv`-to-HEAD of `monitor-engine/src/lib.rs` for the split commit: `composite_command_for` (P7-02) lives in `/tmp/moneng_full.rs` and returns after `feat(p7-01)`.
+
+**Gates:** fmt clean; clippy `--workspace --all-targets -- -D warnings` exit 0; `cargo test --workspace --jobs 1` EXIT=0 363 passed 0 FAILED; `assembleDebug` green; `nm -D` → `Core_monitorPoll` present on arm64-v8a AND x86_64 packaged `.so`.
+
 ## A-31 — 2026-11-29 — M20: Phase 6 close-out
 
 - Full gates rerun on the close-out tree: `cargo test --workspace --jobs 1` EXIT=0 (62× `test result: ok`, 0 FAILED), `cargo fmt --all` clean, `cargo clippy --workspace --all-targets -- -D warnings` exit 0.

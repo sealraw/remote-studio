@@ -94,5 +94,19 @@ pub fn builtin_defs() -> Vec<SettingDef> {
             keywords: vec!["overwrite".into()],
             applies: ApplicationPoint::Immediate,
         },
+        SettingDef {
+            id: "monitoring.poll_interval_s".into(),
+            value_type: ValueType::Int,
+            default: json!({"t":"int","v":5}),
+            range: Some(Range {
+                min: 2.0,
+                max: 600.0,
+            }),
+            enum_variants: None,
+            allowed_scopes: vec![Scope::Global, Scope::Server],
+            description: "Monitor poll interval in seconds".into(),
+            keywords: vec!["monitor".into(), "poll".into()],
+            applies: ApplicationPoint::Immediate,
+        },
     ]
 }

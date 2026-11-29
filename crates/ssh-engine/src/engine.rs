@@ -157,9 +157,16 @@ impl SshEngine {
         timeouts: &connection_manager::profile::TimeoutConfig,
     ) -> Arc<client::Config> {
         client::Config {
-            inactivity_timeout: Some(
-                Duration::from_millis(timeouts.read_ms as u64).max(Duration::from_secs(5)),
-            ),
+            // read_ms=0 means "no read deadline" (profile.rs default): a
+            // parked handle must survive idle gaps between polls instead of
+            // being torn down after 5 s. Liveness is still guarded by the
+            // keepalive (interval + keepalive_max) — a dead peer drops
+            // within ~3 missed keepalives.
+            inactivity_timeout: if timeouts.read_ms == 0 {
+                None
+            } else {
+                Some(Duration::from_millis(timeouts.read_ms as u64))
+            },
             keepalive_interval: if timeouts.keepalive_interval_s > 0 {
                 Some(Duration::from_secs(timeouts.keepalive_interval_s as u64))
             } else {
