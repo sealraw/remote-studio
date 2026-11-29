@@ -2,6 +2,7 @@
 //! dangerous-gate, bounded output, timeout, and history. All SQL lives in
 //! app-db (`repo::automation`); this crate owns lifecycle/business logic.
 
+pub mod scheduler;
 use app_db::repo::automation::{AutomationRepo, Outcome, RunRow, Snippet};
 use app_errors::{AppError, ErrorCode};
 
@@ -102,6 +103,8 @@ pub struct AutomationService {
     vault: std::sync::Arc<credential_vault::Vault>,
     /// Dedicated multi-thread runtime so sync callers (JNI) can `block_on`.
     rt: tokio::runtime::Runtime,
+    /// Interval scheduler (P7-04). `None` until [`Self::start_scheduler`].
+    scheduler: std::sync::Mutex<Option<scheduler::SchedulerHandle>>,
 }
 
 impl AutomationService {
@@ -116,11 +119,39 @@ impl AutomationService {
             db,
             vault,
             rt,
+            scheduler: std::sync::Mutex::new(None),
         }
     }
 
     pub fn repo(&self) -> &AutomationRepo {
         &self.repo
+    }
+
+    /// Configured per-run timeout (`automation.timeout_ms`, default 30 s,
+    /// clamped to the hard bounds). The engine reads the setting itself so
+    /// scheduled runs honor user config without a caller-supplied value.
+    pub fn timeout_from_settings(&self, settings: &settings_engine::SettingsEngine) -> u64 {
+        settings
+            .get_effective(None, None, "automation.timeout_ms")
+            .ok()
+            .and_then(|eff| eff.value.get("v").and_then(serde_json::Value::as_u64))
+            .unwrap_or(30_000)
+            .clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+    }
+
+    /// Starts the interval scheduler on the automation runtime (P7-04).
+    /// Idempotent: a second call returns the existing handle.
+    pub fn start_scheduler(self: &std::sync::Arc<Self>) -> scheduler::SchedulerHandle {
+        let mut guard = self.scheduler.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(h) = guard.as_ref() {
+            return h.clone();
+        }
+        let h = self.rt.block_on(scheduler::Scheduler::spawn(
+            self.clone(),
+            scheduler::TICK_SECONDS,
+        ));
+        *guard = Some(h.clone());
+        h
     }
 
     /// Blocking wrapper over [`Self::run`] for sync callers (JNI bridge).

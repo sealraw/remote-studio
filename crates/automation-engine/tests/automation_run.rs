@@ -1,7 +1,7 @@
 //! P7-03 acceptance tests: substitution, dangerous gate, timeout, output
 //! cap, history round-trip, repo CRUD — plus REAL-sshd run tests.
 
-use app_db::repo::automation::{AutomationRepo, Outcome, RunRow, Snippet};
+use app_db::repo::automation::{AutomationRepo, Outcome, RunRow, ScheduledTask, Snippet};
 use app_db::repo::WithDb;
 use app_errors::ErrorCode;
 use automation_engine::{looks_dangerous, substitute, AutomationService, MAX_OUTPUT_BYTES};
@@ -320,4 +320,140 @@ fn run_rows_survive_snippet_deletion_set_null() {
     let runs = repo.runs_recent(5).unwrap();
     assert_eq!(runs.len(), 1, "history survives snippet deletion");
     assert!(runs[0].snippet_id.is_none(), "ON DELETE SET NULL");
+}
+// ---------- P7-04: scheduler ----------
+
+fn task(
+    snippet_id: &str,
+    interval_s: i64,
+    next_run_at: i64,
+    allow_dangerous: bool,
+) -> ScheduledTask {
+    ScheduledTask {
+        id: None,
+        snippet_id: snippet_id.into(),
+        profile_id: "auto-profile-1".into(),
+        interval_s,
+        enabled: true,
+        allow_scheduled_dangerous: allow_dangerous,
+        last_run_at: None,
+        next_run_at,
+    }
+}
+
+fn block_tick(svc: &AutomationService) -> usize {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(svc.tick())
+        .unwrap()
+}
+
+#[test]
+fn tick_runs_due_task_once_and_reschedules_with_catchup() {
+    let f = sshd_fixture();
+    let svc = AutomationService::new(f.db.clone(), f.vault.clone());
+    let repo = AutomationRepo::new(f.db.clone());
+    repo.snippet_save(&snippet("sch1", "echo tick-run", false))
+        .unwrap();
+    // Due 10 minutes ago on a 60 s interval: catch-up must run it ONCE and
+    // land the next boundary in the future (no stacking).
+    let now = now_unix_test();
+    let due = now - 600;
+    let saved = repo.task_save(&task("sch1", 60, due, false)).unwrap();
+    let ran = block_tick(&svc);
+    assert_eq!(ran, 1, "exactly one run despite 10 missed intervals");
+    let runs = repo.runs_recent(10).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].outcome, Outcome::Completed);
+    assert!(runs[0].output.contains("tick-run"));
+    let tasks = repo.tasks().unwrap();
+    assert_eq!(tasks.len(), 1);
+    let t = &tasks[0];
+    assert_eq!(t.id.as_deref(), Some(saved.as_str()));
+    assert_eq!(t.last_run_at, Some(now), "last_run_at = tick now");
+    // next boundary anchored on the DUE time, not on completion:
+    let expected_next = due + 60 * ((now - due) / 60 + 1);
+    assert_eq!(t.next_run_at, expected_next);
+    assert!(t.next_run_at > now, "next boundary is in the future");
+    // Second tick right away: nothing due → no extra runs (no stacking).
+    assert_eq!(block_tick(&svc), 0);
+    assert_eq!(repo.runs_recent(10).unwrap().len(), 1);
+}
+
+#[test]
+fn tick_skips_disabled_tasks() {
+    let f = sshd_fixture();
+    let svc = AutomationService::new(f.db.clone(), f.vault.clone());
+    let repo = AutomationRepo::new(f.db.clone());
+    repo.snippet_save(&snippet("dis1", "echo nope", false))
+        .unwrap();
+    let mut t = task("dis1", 5, now_unix_test() - 100, false);
+    t.enabled = false;
+    repo.task_save(&t).unwrap();
+    assert_eq!(block_tick(&svc), 0, "disabled tasks never fire");
+    assert!(repo.runs_recent(5).unwrap().is_empty());
+}
+
+#[test]
+fn dangerous_without_allow_records_skipped_row() {
+    let f = sshd_fixture();
+    let svc = AutomationService::new(f.db.clone(), f.vault.clone());
+    let repo = AutomationRepo::new(f.db.clone());
+    repo.snippet_save(&snippet("dng1", "echo boom", true))
+        .unwrap();
+    repo.task_save(&task("dng1", 60, now_unix_test() - 10, false))
+        .unwrap();
+    assert_eq!(block_tick(&svc), 1, "attempt counted");
+    let runs = repo.runs_recent(10).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].outcome, Outcome::SkippedConfirmation);
+    assert_eq!(runs[0].exit_code, None);
+    assert!(runs[0].output.is_empty(), "nothing executed");
+    // Schedule still advanced.
+    assert!(repo.tasks().unwrap()[0].last_run_at.is_some());
+}
+
+#[test]
+fn dangerous_with_allow_executes_on_schedule() {
+    let f = sshd_fixture();
+    let svc = AutomationService::new(f.db.clone(), f.vault.clone());
+    let repo = AutomationRepo::new(f.db.clone());
+    repo.snippet_save(&snippet("dng2", "echo scheduled-boom", true))
+        .unwrap();
+    repo.task_save(&task("dng2", 60, now_unix_test() - 10, true))
+        .unwrap();
+    assert_eq!(block_tick(&svc), 1);
+    let runs = repo.runs_recent(10).unwrap();
+    assert_eq!(runs[0].outcome, Outcome::Completed);
+    assert!(runs[0].output.contains("scheduled-boom"), "ran for real");
+}
+
+#[test]
+fn task_with_deleted_snippet_cascades_away() {
+    // Schema-level honesty (migration 0005): scheduled_tasks.snippet_id is
+    // `ON DELETE CASCADE`, so deleting a snippet removes its tasks — the
+    // scheduler can never loop on a dangling reference. The tick() reaper
+    // (`task_delete` on a missing snippet) stays as belt-and-braces for any
+    // row that predates the FK or lands via a non-cascading write path.
+    let f = sshd_fixture();
+    let svc = AutomationService::new(f.db.clone(), f.vault.clone());
+    let repo = AutomationRepo::new(f.db.clone());
+    repo.snippet_save(&snippet("gone1", "true", false)).unwrap();
+    let tid = repo
+        .task_save(&task("gone1", 60, now_unix_test() - 10, false))
+        .unwrap();
+    repo.snippet_delete("gone1").unwrap();
+    assert!(repo.task_get(&tid).unwrap().is_none(), "task cascaded away");
+    assert!(repo.tasks().unwrap().is_empty());
+    assert_eq!(block_tick(&svc), 0, "nothing due → nothing runs");
+    assert!(repo.runs_recent(5).unwrap().is_empty());
+}
+
+fn now_unix_test() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
 }

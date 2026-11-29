@@ -295,6 +295,24 @@ impl AutomationRepo {
             .map_err(|e| db_err("read scheduled task row", e))
     }
 
+    pub fn task_get(&self, id: &str) -> AppResult<Option<ScheduledTask>> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, snippet_id, profile_id, interval_s, enabled,
+                        allow_scheduled_dangerous, last_run_at, next_run_at
+                 FROM scheduled_tasks WHERE id = ?1",
+            )
+            .map_err(|e| db_err("get scheduled task", e))?;
+        let mut rows = stmt
+            .query_map(params![id], row_task)
+            .map_err(|e| db_err("query scheduled task", e))?;
+        match rows.next() {
+            Some(row) => row.map(Some).map_err(|e| db_err("read scheduled task", e)),
+            None => Ok(None),
+        }
+    }
+
     /// Enabled tasks that are due (`next_run_at <= now`).
     pub fn tasks_due(&self, now: i64) -> AppResult<Vec<ScheduledTask>> {
         let conn = self.conn();

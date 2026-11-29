@@ -3,6 +3,20 @@
 Work log of the autonomous execution agent. Commands, evidence, problems, remaining work.
 
 ---
+## A-34 — 2026-11-29 — P7-04: interval scheduler (engine + JNI + Schedules tab)
+
+**Delivered:**
+- `crates/automation-engine/src/scheduler.rs`: `Scheduler::spawn(service, tick_seconds)` — ticker on the automation runtime, `TICK_SECONDS=5`, `MissedTickBehavior::Skip`, immediate first tick consumed (fresh scheduler must not insta-run pre-existing due tasks); `AutomationService::tick()` runs every `tasks_due(now)` through the SAME run path as a one-tap run.
+- Catch-up policy: reschedule FIRST, anchored on the DUE boundary — `next_run_at = due + interval·(missed/interval + 1)`, run-once, never stacked (600 s overdue on 60 s interval → exactly 1 run; next tick 0).
+- Dangerous gate: without `allow_scheduled_dangerous` the attempt records a real `skipped_confirmation` history row (exit_code NULL, empty output) and the schedule still advances; with the flag it executes. Variables-snippets record the same skipped row (a schedule cannot prompt; substitution errors are caller errors and `run()` records nothing).
+- Honest Doze wording in the module header: timers best-effort while the process lives; App Standby/Doze may defer wakes; catch-up reconciles on resume; no foreground-service claim.
+- Reaping root-cause: `scheduled_tasks.snippet_id` is `ON DELETE CASCADE` — a probe through real `app_db::Db` proved snippet_delete already removes tasks (my first "reaper consumes the dead task" test was RED because the task was gone before tick(); rewrote the test to verify the cascade + defensive tick() reaper stays for stray rows).
+- `start_scheduler` idempotent (`Mutex<Option<SchedulerHandle>>`, second call returns the existing handle); `automationTaskSave` starts it (spawn failure never fails the save).
+- JNI: `Core_automationTasks/automationTaskSave/automationTaskDelete` — nm-verified 8 automation exports on arm64-v8a AND x86_64; TaskSave wire `{id?, snippetId, profileId, intervalS≥1, enabled, allowScheduledDangerous}` (lastRunAtMs/nextRunAtMs engine-owned; new-task first boundary = now + interval).
+- Kotlin: `Core.kt` TaskRow + parseAutomationTasks; `AutomationScreen` third tab "Schedules" (⏱/⏸ state, interval, next/last @epoch, ⚠ auto-dangerous badge, Remove confirm) + `ScheduleDialog` (interval ≥1 s enforced UI+repo, dangerous snippets require explicit unattended toggle).
+**Evidence:** automation-engine 17/17 (12 old + 5 new sshd-fixture tests); workspace 383/0 across 67 suites (suite-sum audited: 35 nonzero suites sum to 383 exactly; M22's recorded 390 was a tally artifact — its own log sums to 383, HEAD-equivalent would be 378 + 5 new); clippy `-D warnings` clean; fmt clean; assembleDebug green; `scripts/build-android.sh` green. One flake (`Connection refused` in `oversized_output_is_truncated`) observed only in a run contaminated by a stash race, not in the authoritative runs.
+**Next:** P7-05 alert thresholds + hysteresis → `Event::Monitor` → Kotlin eventPump + notifications; then P7-close.
+
 ## A-33 — 2026-11-29 — P7-03: automation snippets + one-tap run (engine + JNI + Kotlin)
 
 **Delivered:**

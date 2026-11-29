@@ -13,6 +13,8 @@ ssh-terminal = { path = "../ssh-terminal" }
 connection-manager = { workspace = true }
 credential-vault = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
+settings-engine = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt", "macros", "io-util", "sync", "time"] }
 
 [dev-dependencies]

@@ -1187,12 +1187,15 @@ private fun KillConfirmDialog(target: Core.ProcRow, profileId: String, onDismiss
 private fun AutomationScreen(profileId: String, onClose: () -> Unit) {
     var snippets by remember { mutableStateOf<List<Core.SnippetRow>>(emptyList()) }
     var history by remember { mutableStateOf<List<Core.RunRowK>>(emptyList()) }
-    var tab by remember { mutableStateOf(0) } // 0 = snippets, 1 = history
+    var tasks by remember { mutableStateOf<List<Core.TaskRow>>(emptyList()) }
+    var tab by remember { mutableStateOf(0) } // 0 = snippets, 1 = history, 2 = schedules
     var error by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<EditState?>(null) }
     var running by remember { mutableStateOf<Core.SnippetRow?>(null) }
     var deleting by remember { mutableStateOf<Core.SnippetRow?>(null) }
     var output by remember { mutableStateOf<RunOutput?>(null) }
+    var scheduling by remember { mutableStateOf<Core.SnippetRow?>(null) }
+    var deletingTask by remember { mutableStateOf<Core.TaskRow?>(null) }
 
     fun reload() {
         runCatching { Core.automationSnippets() }
@@ -1200,6 +1203,9 @@ private fun AutomationScreen(profileId: String, onClose: () -> Unit) {
             .onFailure { e -> error = e.message }
         runCatching { Core.automationHistory(50) }
             .onSuccess { raw -> if (raw != null) history = Core.parseAutomationHistory(raw) }
+            .onFailure { e -> if (error == null) error = e.message }
+        runCatching { Core.automationTasks() }
+            .onSuccess { raw -> if (raw != null) tasks = Core.parseAutomationTasks(raw) }
             .onFailure { e -> if (error == null) error = e.message }
     }
     LaunchedEffect(Unit) { reload() }
@@ -1219,6 +1225,9 @@ private fun AutomationScreen(profileId: String, onClose: () -> Unit) {
             OutlinedButton(onClick = { tab = 1 }) {
                 Text(if (tab == 1) "▸ History" else "History (${history.size})")
             }
+            OutlinedButton(onClick = { tab = 2 }) {
+                Text(if (tab == 2) "▸ Schedules" else "Schedules (${tasks.size})")
+            }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (tab == 0) {
@@ -1237,7 +1246,7 @@ private fun AutomationScreen(profileId: String, onClose: () -> Unit) {
                 onEdit = { editing = EditState(it, it.name, it.command, it.dangerous) },
                 onDelete = { deleting = it },
             )
-        } else {
+        } else if (tab == 1) {
             if (history.isEmpty()) {
                 Text("— no runs yet —", style = MaterialTheme.typography.bodySmall)
             }
@@ -1260,6 +1269,32 @@ private fun AutomationScreen(profileId: String, onClose: () -> Unit) {
                             maxLines = 2,
                         )
                     }
+                }
+            }
+        } else {
+            Button(onClick = { scheduling = snippets.firstOrNull() }) { Text("New schedule") }
+            if (tasks.isEmpty()) {
+                Text("— no schedules —", style = MaterialTheme.typography.bodySmall)
+            }
+            tasks.forEach { t ->
+                val snipName = snippets.firstOrNull { it.id == t.snippetId }?.name ?: "(deleted)"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "${if (t.enabled) "⏱" else "⏸"} $snipName every ${t.intervalS}s",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            "next @${t.nextRunAtMs}" +
+                                (t.lastRunAtMs?.let { "  last @$it" } ?: "") +
+                                if (t.allowScheduledDangerous) "  ⚠ auto-dangerous" else "",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        )
+                    }
+                    TextButton(onClick = { deletingTask = t }) { Text("Remove") }
                 }
             }
         }
@@ -1334,6 +1369,44 @@ private fun AutomationScreen(profileId: String, onClose: () -> Unit) {
                 }
             },
             confirmButton = { TextButton(onClick = { output = null }) { Text("Close") } },
+        )
+    }
+
+    scheduling?.let { target ->
+        ScheduleDialog(
+            snippet = target,
+            onSave = { intervalS, allowDangerous ->
+                scheduling = null
+                val body = org.json.JSONObject()
+                    .put("snippetId", target.id)
+                    .put("profileId", profileId)
+                    .put("intervalS", intervalS)
+                    .put("enabled", true)
+                    .put("allowScheduledDangerous", allowDangerous)
+                runCatching { Core.automationTaskSave(body.toString()) }
+                    .onSuccess { reload() }
+                    .onFailure { e -> error = e.message }
+            },
+            onDismiss = { scheduling = null },
+        )
+    }
+
+    deletingTask?.let { t ->
+        AlertDialog(
+            onDismissRequest = { deletingTask = null },
+            title = { Text("Remove schedule?") },
+            text = { Text("Stop scheduling this snippet? Snippets and history are kept.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deletingTask = null
+                    t.id?.let { id ->
+                        runCatching { Core.automationTaskDelete(id) }
+                            .onSuccess { reload() }
+                            .onFailure { e -> error = e.message }
+                    }
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { deletingTask = null }) { Text("Cancel") } },
         )
     }
 }
@@ -1519,5 +1592,53 @@ private fun SnippetRunDialog(
         dismissButton = {
             TextButton(onClick = { if (!busy) onDismiss() }) { Text("Cancel") }
         },
+    )
+}
+
+/** Schedule flow: interval + dangerous toggle → automationTaskSave. */
+@Composable
+private fun ScheduleDialog(
+    snippet: Core.SnippetRow,
+    onSave: (intervalS: Long, allowDangerous: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var interval by remember { mutableStateOf("300") }
+    var allowDangerous by remember { mutableStateOf(false) }
+    val intervalS = interval.toLongOrNull()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Schedule \"${snippet.name}\"") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = interval,
+                    onValueChange = { interval = it },
+                    label = { Text("Interval (seconds, ≥ 1)") },
+                )
+                Text(
+                    "Runs on this profile while the app is alive. Missed periods " +
+                        "run once when the app resumes — never stacked. Snippets " +
+                        "with \${var} prompts cannot run scheduled.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (snippet.dangerous) {
+                    TextButton(onClick = { allowDangerous = !allowDangerous }) {
+                        Text(
+                            if (allowDangerous) "⚠ Run dangerous unattended: ON"
+                            else "⚠ Dangerous — scheduled runs will be skipped",
+                            color = if (allowDangerous) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(intervalS ?: 0L, allowDangerous) },
+                enabled = (intervalS ?: 0L) >= 1 && (!snippet.dangerous || allowDangerous),
+            ) { Text("Schedule") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

@@ -2495,3 +2495,176 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_automationHistory<'local>
         }
     }
 }
+// ----- P7-04: scheduled tasks -----
+
+fn task_json(t: &crate::automation::ScheduledTask) -> serde_json::Value {
+    serde_json::json!({
+        "id": t.id, "snippetId": t.snippet_id, "profileId": t.profile_id,
+        "intervalS": t.interval_s, "enabled": t.enabled,
+        "allowScheduledDangerous": t.allow_scheduled_dangerous,
+        "lastRunAtMs": t.last_run_at, "nextRunAtMs": t.next_run_at,
+    })
+}
+
+/// `automationTasks(): String` — every scheduled task, soonest first.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_automationTasks<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+) -> JString<'local> {
+    let svc = match automation_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    match svc.repo().tasks() {
+        Ok(rows) => jstring_from(
+            env,
+            &serde_json::to_string(&rows.iter().map(task_json).collect::<Vec<_>>())
+                .unwrap_or_else(|_| "[]".into()),
+        ),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `automationTaskSave(json): String` — upsert; returns the saved row and
+/// starts the interval scheduler (idempotent) so the task actually fires.
+/// Wire contract: `{id?, snippetId, profileId, intervalS, enabled,
+/// allowScheduledDangerous}` (`lastRunAtMs`/`nextRunAtMs` are engine-owned).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_automationTaskSave<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    value_json: JString,
+) -> JString<'local> {
+    let raw: String = match env.get_string(&value_json) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "automationTaskSave: bad json");
+            return null_jstring();
+        }
+    };
+    let svc = match automation_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let parsed: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            throw(env, &format!("automationTaskSave: bad json: {e}"));
+            return null_jstring();
+        }
+    };
+    let get_str = |v: &serde_json::Value, k: &str| -> Option<String> {
+        v.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let Some(snippet_id) = get_str(&parsed, "snippetId") else {
+        throw(
+            env,
+            "[invalid_input] automationTaskSave: snippetId required",
+        );
+        return null_jstring();
+    };
+    let Some(profile_id) = get_str(&parsed, "profileId") else {
+        throw(
+            env,
+            "[invalid_input] automationTaskSave: profileId required",
+        );
+        return null_jstring();
+    };
+    let interval_s = parsed
+        .get("intervalS")
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0);
+    let mut task = app_db::repo::automation::ScheduledTask {
+        id: get_str(&parsed, "id"),
+        snippet_id,
+        profile_id,
+        interval_s,
+        enabled: parsed
+            .get("enabled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true),
+        allow_scheduled_dangerous: parsed
+            .get("allowScheduledDangerous")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        // Engine-owned fields: repo persists these as given, so pass the
+        // supplied values only when editing an existing row.
+        last_run_at: parsed
+            .get("lastRunAtMs")
+            .and_then(serde_json::Value::as_i64),
+        next_run_at: parsed
+            .get("nextRunAtMs")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0),
+    };
+    if task.next_run_at <= 0 {
+        // New task (or invalid carryover): first boundary = now + interval.
+        task.next_run_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+            + task.interval_s.clamp(1, 86_400);
+    }
+    match svc.repo().task_save(&task) {
+        Ok(id) => {
+            // First saved task also boots the ticker (idempotent). A spawn
+            // failure must not fail the save: saving any task again retries.
+            let _ = svc.start_scheduler();
+            match svc.repo().task_get(&id) {
+                Ok(Some(saved)) => jstring_from(
+                    env,
+                    &serde_json::to_string(&task_json(&saved)).unwrap_or_else(|_| "{}".into()),
+                ),
+                _ => {
+                    throw(env, "automationTaskSave: save vanished");
+                    null_jstring()
+                }
+            }
+        }
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `automationTaskDelete(id): void` — also unschedules immediately.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_automationTaskDelete(
+    env: &mut JNIEnv,
+    _class: JClass,
+    task_id: JString,
+) {
+    let id: String = match env.get_string(&task_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "automationTaskDelete: bad id");
+            return;
+        }
+    };
+    let svc = match automation_service() {
+        Ok(s) => s,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
+    if let Err(e) = svc.repo().task_delete(&id) {
+        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+    }
+}

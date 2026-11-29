@@ -6,7 +6,7 @@
 pub mod bridge;
 /// Automation facade: re-exports `automation-engine` for bridge wiring.
 pub mod automation {
-    pub use app_db::repo::automation::{Outcome, RunRow, Snippet};
+    pub use app_db::repo::automation::{Outcome, RunRow, ScheduledTask, Snippet};
     pub use automation_engine::{AutomationService, RunResult, MAX_OUTPUT_BYTES};
 }
 pub mod monitor;

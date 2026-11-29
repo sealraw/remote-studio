@@ -103,6 +103,10 @@ object Core {
     external fun automationSnippetDelete(id: String)
     external fun automationRun(profileId: String, snippetId: String, varsJson: String, confirmDangerous: Boolean): String?
     external fun automationHistory(limit: Int): String?
+    // Scheduled tasks (P7-04)
+    external fun automationTasks(): String?
+    external fun automationTaskSave(json: String): String?
+    external fun automationTaskDelete(id: String)
 
     /** Initializes the core runtime against the app-private data dir. */
     fun init(dataDir: String) {
@@ -383,6 +387,35 @@ object Core {
                 output = r.getString("output"),
                 truncated = r.getBoolean("truncated"),
                 outcome = r.getString("outcome"),
+            )
+        }
+    }
+
+    /** One scheduled task row (automationTasks). */
+    data class TaskRow(
+        val id: String?,
+        val snippetId: String,
+        val profileId: String,
+        val intervalS: Long,
+        val enabled: Boolean,
+        val allowScheduledDangerous: Boolean,
+        val lastRunAtMs: Long?,
+        val nextRunAtMs: Long,
+    )
+
+    fun parseAutomationTasks(raw: String): List<TaskRow> {
+        val arr = JSONArray(raw)
+        return (0 until arr.length()).map { i ->
+            val t = arr.getJSONObject(i)
+            TaskRow(
+                id = if (t.isNull("id")) null else t.getString("id"),
+                snippetId = t.getString("snippetId"),
+                profileId = t.getString("profileId"),
+                intervalS = t.getLong("intervalS"),
+                enabled = t.getBoolean("enabled"),
+                allowScheduledDangerous = t.getBoolean("allowScheduledDangerous"),
+                lastRunAtMs = if (t.isNull("lastRunAtMs")) null else t.getLong("lastRunAtMs"),
+                nextRunAtMs = t.getLong("nextRunAtMs"),
             )
         }
     }

@@ -1,5 +1,14 @@
 # CHANGELOG — Remote Studio
 
+## 2026-11-29 — Phase 7 P7-04: interval scheduler (automation-engine scheduler.rs + JNI task exports + Schedules tab)
+- `crates/automation-engine/src/scheduler.rs`: local interval scheduler over `scheduled_tasks` — ticker on the automation runtime (5 s tick, skipped first tick so a fresh scheduler never insta-runs stale due tasks). `tick()` = due tasks → the SAME run path as a one-tap run → reschedule.
+- Missed-run policy: run-once catch-up, never stacked — the next boundary is anchored on the moment the task WAS due, so slow runs never drift the schedule (10 missed intervals → exactly 1 run).
+- Dangerous snippets run unattended ONLY with an explicit per-task `allow_scheduled_dangerous` toggle; otherwise the attempt is recorded as an auditable `skipped_confirmation` row and the schedule still advances. Scheduled runs carry no variables (a schedule cannot prompt) — variables-snippets record the same skipped row.
+- Honest Android docs: timers are best-effort while the app process lives; Doze/App Standby may defer wakes and withhold network; catch-up reconciles on resume — no foreground-service claim.
+- Deleting a snippet cascades its schedules away (`ON DELETE CASCADE`); the tick loop keeps a defensive reaper for stray rows.
+- JNI: `Core_automationTasks` / `Core_automationTaskSave` / `Core_automationTaskDelete` (8 automation exports total, verified on arm64-v8a and x86_64). Saving a task starts the ticker (idempotent).
+- Kotlin: AutomationScreen third tab "Schedules" with per-task interval/next-run/last-run and Remove; `ScheduleDialog` (interval ≥ 1 s; dangerous snippets require an explicit unattended-run toggle).
+- Tests: 5 new sshd-fixture acceptance tests — automation-engine 17/17, workspace 383/0.
 ## 2026-11-29 — Phase 7 P7-03: automation snippets, one-tap run, history (automation-engine + JNI + AutomationScreen)
 - New crate `crates/automation-engine`: snippet CRUD + `run(profile_id, snippet, vars, timeout_ms, confirm_dangerous)` — `${var}` substitution (unresolved reference → `InvalidInput`, never silent), D-021 fresh dial, `exec_raw` with 256 KiB cap, history row per executed outcome (`completed` / `timed_out` with NULL exit_code / `connect_failed` / `skipped_confirmation`). Dangerous snippets without confirmation are rejected (`permission_denied`), never run half-confirmed.
 - Migration `0005_automation.sql` (`automation_snippets`, `automation_runs` with `ON DELETE SET NULL` history); all SQL in `app-db/src/repo/automation.rs`; db version assert now 5.
