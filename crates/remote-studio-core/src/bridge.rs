@@ -2765,8 +2765,7 @@ fn settings_rows<'local>(env: &mut JNIEnv<'local>, query: Option<&str>) -> JStri
     };
     let ui =
         <app_db::repo::settings_ui::SettingsUiRepo as app_db::repo::WithDb>::new(rt.db().clone());
-    let favorites = ui.favorites().unwrap_or_default();
-    let recent = ui.recent(50).unwrap_or_default();
+    let recent = ui.recent_with_ts(50).unwrap_or_default();
     let engine = rt.settings();
     let rows: Vec<serde_json::Value> = match query {
         None => engine

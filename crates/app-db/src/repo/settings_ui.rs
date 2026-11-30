@@ -77,12 +77,24 @@ impl SettingsUiRepo {
 
     /// Recently changed ids, newest first, bounded by `limit`.
     pub fn recent(&self, limit: u32) -> AppResult<Vec<String>> {
+        Ok(self
+            .recent_with_ts(limit)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect())
+    }
+
+    /// Recently changed `(id, ts_ms)` pairs, newest first, bounded by `limit`.
+    /// The JNI row contract carries the timestamp (`changedAtMs`).
+    pub fn recent_with_ts(&self, limit: u32) -> AppResult<Vec<(String, i64)>> {
         let conn = self.conn();
         let mut stmt = conn
-            .prepare("SELECT id FROM settings_recent_changes ORDER BY ts_ms DESC LIMIT ?1")
+            .prepare("SELECT id, ts_ms FROM settings_recent_changes ORDER BY ts_ms DESC LIMIT ?1")
             .map_err(|e| db_err("settings_ui.recent prepare", e))?;
         let rows = stmt
-            .query_map(params![limit], |r| r.get::<_, String>(0))
+            .query_map(params![limit], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })
             .map_err(|e| db_err("settings_ui.recent query", e))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| db_err("settings_ui.recent collect", e))
