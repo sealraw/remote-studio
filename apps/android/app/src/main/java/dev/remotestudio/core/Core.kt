@@ -107,6 +107,15 @@ object Core {
     external fun automationTasks(): String?
     external fun automationTaskSave(json: String): String?
     external fun automationTaskDelete(id: String)
+    // Settings Center (P8-01)
+    external fun settingsAll(): String?
+    external fun settingsSearch(query: String): String?
+    external fun settingsFavoriteToggle(id: String): Boolean
+    external fun settingsFavorites(): String?
+    external fun settingsRecent(limit: Int): String?
+    external fun settingsResetCategory(prefix: String): Int
+    external fun settingsExport(): String?
+    external fun settingsImport(json: String): Int
 
     /** Initializes the core runtime against the app-private data dir. */
     fun init(dataDir: String) {
@@ -418,6 +427,99 @@ object Core {
                 nextRunAtS = t.getLong("nextRunAtS"),
             )
         }
+    }
+
+    /** One tagged settings value: `{"t":"int","v":14}` etc. */
+    data class SettingValue(val t: String, val v: Any?) {
+        val asInt: Int? get() = (v as? Number)?.toInt()
+        val asLong: Long? get() = (v as? Number)?.toLong()
+        val asDouble: Double? get() = (v as? Number)?.toDouble()
+        val asString: String? get() = v as? String
+        val asBoolean: Boolean? get() = v as? Boolean
+    }
+
+    /** One Settings Center row (settingsAll / settingsSearch). */
+    data class SettingsRow(
+        val id: String,
+        val valueType: String,
+        val default: SettingValue,
+        val rangeMin: Double?,
+        val rangeMax: Double?,
+        val enumVariants: List<String>?,
+        val scopes: List<String>,
+        val description: String,
+        val keywords: List<String>,
+        val applies: String,
+        val value: SettingValue,
+        val favorite: Boolean,
+        val changedAtMs: Long?,
+    ) {
+        /** `terminal.font.size` → category `terminal`. */
+        val category: String get() = id.substringBefore('.')
+    }
+
+    private fun parseSettingValue(o: JSONObject, key: String): SettingValue {
+        val sv = o.getJSONObject(key)
+        return SettingValue(
+            t = sv.getString("t"),
+            v = when (sv.getString("t")) {
+                "int" -> sv.getLong("v")
+                "float" -> sv.getDouble("v")
+                "bool" -> sv.getBoolean("v")
+                "duration", "bytes" -> sv.getLong("v")
+                else -> if (sv.isNull("v")) null else sv.get("v")
+            },
+        )
+    }
+    private fun parseSettingsRow(o: JSONObject): SettingsRow {
+        val range = if (o.isNull("range")) null else o.getJSONObject("range")
+        val variants = o.optJSONArray("enumVariants")
+        return SettingsRow(
+            id = o.getString("id"),
+            valueType = o.getString("valueType"),
+            default = parseSettingValue(o, "default"),
+            rangeMin = if (o.isNull("range")) null else range.getDouble("min"),
+            rangeMax = if (o.isNull("range")) null else range.getDouble("max"),
+            enumVariants = variants?.let { a -> (0 until a.length()).map { a.getString(it) } },
+            scopes = o.strList("scopes"),
+            description = o.getString("description"),
+            keywords = o.strList("keywords"),
+            applies = o.getString("applies"),
+            value = parseSettingValue(o, "value"),
+            favorite = o.getBoolean("favorite"),
+            changedAtMs = if (o.isNull("changedAtMs")) null else o.getLong("changedAtMs"),
+        )
+    }
+
+    /** All setting rows, registry order. */
+    fun settingsRows(): List<SettingsRow> {
+        val raw = settingsAll() ?: return emptyList()
+        val arr = JSONArray(raw)
+        return (0 until arr.length()).map { i -> parseSettingsRow(arr.getJSONObject(i)) }
+    }
+
+    /** Ranked rows for a search query (id prefix > substring > keyword > description). */
+    fun settingsSearchRows(query: String): List<SettingsRow> {
+        val raw = settingsSearch(query) ?: return emptyList()
+        val arr = JSONArray(raw)
+        return (0 until arr.length()).map { i -> parseSettingsRow(arr.getJSONObject(i)) }
+    }
+
+    /** Toggles favorite; returns the new state. */
+    fun settingsFavoriteToggleState(id: String): Boolean = settingsFavoriteToggle(id)
+
+    /** Favorited ids, sorted. */
+    fun settingsFavoriteIds(): List<String> {
+        val raw = settingsFavorites() ?: return emptyList()
+        val arr = JSONArray(raw)
+        return (0 until arr.length()).map { arr.getString(it) }
+    }
+
+    /** Recently changed ids, newest first. */
+    fun settingsRecentIds(limit: Int = 10): List<String> {
+        val raw = settingsRecent(limit) ?: return emptyList()
+        val arr = JSONArray(raw)
+        return (0 until arr.length()).map { arr.getString(it) }
     }
 
     private fun JSONObject.strList(key: String): List<String> {

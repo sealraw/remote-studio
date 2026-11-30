@@ -357,6 +357,227 @@ fn persistence_survives_engine_restart() {
     assert_eq!(eff.value, json!({"t":"int","v":22}));
 }
 
+// ----- P8-01 Settings Center (search / favorites / recent / reset_category /
+// export / import) -----
+
+fn secret_def() -> SettingDef {
+    SettingDef {
+        id: "vault.primary_ref".into(),
+        value_type: ValueType::SecretRef,
+        default: json!({"t":"secretref","v":"primary"}),
+        range: None,
+        enum_variants: None,
+        allowed_scopes: vec![Scope::Global],
+        description: "Primary secret reference".into(),
+        keywords: vec!["vault".into()],
+        applies: ApplicationPoint::NewConnection,
+    }
+}
+
+#[test]
+fn search_ranks_id_prefix_over_keyword_over_description() {
+    let (engine, _bus) = make_engine(vec![font_def(), theme_def(), keepalive_def()]);
+    // "font" — id prefix hit.
+    let hits = engine.search("font").unwrap();
+    assert_eq!(hits[0].id, "terminal.font.size");
+    // "theme" — id contains ("general.theme") and keyword matches; id
+    // substring outranks pure keyword/description hits.
+    let hits = engine.search("theme").unwrap();
+    assert_eq!(hits[0].id, "general.theme");
+    // "appearance" — keyword-only hit on theme.
+    let hits = engine.search("appearance").unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, "general.theme");
+    // "SSH keepalive" — description hit (case-insensitive substring).
+    let hits = engine.search("keepalive interval").unwrap();
+    assert_eq!(hits[0].id, "ssh.keepalive_interval_s");
+    // Empty query lists everything (registry order).
+    let hits = engine.search("").unwrap();
+    assert_eq!(hits.len(), 3);
+    // No match → empty.
+    assert!(engine.search("zzz-nothing").unwrap().is_empty());
+}
+
+#[test]
+fn recent_changes_track_set_and_reset() {
+    let (engine, _bus) = make_engine(vec![font_def(), theme_def()]);
+    let ui = app_db::repo::settings_ui::SettingsUiRepo::new(engine_db(&engine).clone());
+    assert!(ui.recent(10).unwrap().is_empty());
+    engine
+        .set(
+            Scope::Global,
+            ScopeKey::Profile(String::new()),
+            "terminal.font.size",
+            &json!({"t":"int","v":18}),
+        )
+        .unwrap();
+    assert_eq!(ui.recent(10).unwrap(), vec!["terminal.font.size"]);
+    engine
+        .reset(
+            Scope::Global,
+            ScopeKey::Profile(String::new()),
+            "terminal.font.size",
+        )
+        .unwrap();
+    assert!(
+        ui.recent(10).unwrap().is_empty(),
+        "reset drops the recent entry"
+    );
+    // Server-scope changes are NOT tracked (Settings Center lists globals).
+    sample_profile(engine_db(&engine), "prof1");
+    engine
+        .set(
+            Scope::Server,
+            ScopeKey::Profile("prof1".into()),
+            "terminal.font.size",
+            &json!({"t":"int","v":30}),
+        )
+        .unwrap();
+    assert!(ui.recent(10).unwrap().is_empty());
+}
+
+#[test]
+fn reset_category_clears_only_that_prefix() {
+    let (engine, _bus) = make_engine(vec![font_def(), theme_def(), keepalive_def()]);
+    engine
+        .set(
+            Scope::Global,
+            ScopeKey::Profile(String::new()),
+            "terminal.font.size",
+            &json!({"t":"int","v":20}),
+        )
+        .unwrap();
+    engine
+        .set(
+            Scope::Global,
+            ScopeKey::Profile(String::new()),
+            "general.theme",
+            &json!({"t":"enum","v":"dark"}),
+        )
+        .unwrap();
+    let n = engine.reset_category("terminal").unwrap();
+    assert_eq!(n, 1);
+    let eff = engine
+        .get_effective(None, None, "terminal.font.size")
+        .unwrap();
+    assert_eq!(
+        eff.value,
+        json!({"t":"int","v":14}),
+        "font reset to default"
+    );
+    let eff = engine.get_effective(None, None, "general.theme").unwrap();
+    assert_eq!(
+        eff.value,
+        json!({"t":"enum","v":"dark"}),
+        "other category untouched"
+    );
+    // Unknown category → NotFound.
+    let err = engine.reset_category("nosuch").unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+#[test]
+fn export_excludes_secret_refs_and_round_trips_through_import() {
+    let (engine, _bus) = make_engine(vec![font_def(), theme_def(), secret_def()]);
+    engine
+        .set(
+            Scope::Global,
+            ScopeKey::Profile(String::new()),
+            "terminal.font.size",
+            &json!({"t":"int","v":30}),
+        )
+        .unwrap();
+    engine
+        .set(
+            Scope::Global,
+            ScopeKey::Profile(String::new()),
+            "vault.primary_ref",
+            &json!({"t":"secretref","v":"other"}),
+        )
+        .unwrap();
+    let doc = engine.export().unwrap();
+    let doc_s = serde_json::to_string(&doc).unwrap();
+    assert!(doc_s.contains("terminal.font.size"));
+    assert!(!doc_s.contains("vault.primary_ref"), "SecretRef excluded");
+
+    // Round-trip: same engine (fresh set → same values).
+    engine.reset_category("terminal").unwrap();
+    let applied = engine.import(&doc).unwrap();
+    assert_eq!(applied, 1);
+    let eff = engine
+        .get_effective(None, None, "terminal.font.size")
+        .unwrap();
+    assert_eq!(eff.value, json!({"t":"int","v":30}));
+}
+
+#[test]
+fn import_rejects_unknown_id_and_secret_ref_and_bad_value() {
+    let (engine, _bus) = make_engine(vec![font_def()]);
+    // Unknown id.
+    let doc = json!({"format":1,"globals":{"nope.size":{"t":"int","v":10}},"servers":{}});
+    let err = engine.import(&doc).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidInput);
+    // Out-of-range value → nothing applied.
+    let doc =
+        json!({"format":1,"globals":{"terminal.font.size":{"t":"int","v":9999}},"servers":{}});
+    let err = engine.import(&doc).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidInput);
+    let eff = engine
+        .get_effective(None, None, "terminal.font.size")
+        .unwrap();
+    assert_eq!(
+        eff.value,
+        json!({"t":"int","v":14}),
+        "no partial application"
+    );
+    // SecretRef entry refused even if a later engine version registers it.
+    let (engine2, _bus) = make_engine(vec![secret_def()]);
+    let doc =
+        json!({"format":1,"globals":{"vault.primary_ref":{"t":"secretref","v":"x"}},"servers":{}});
+    let err = engine2.import(&doc).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidInput);
+    assert!(err.message.contains("SecretRef"));
+    // Unsupported format.
+    let doc = json!({"format":99,"globals":{},"servers":{}});
+    let err = engine.import(&doc).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidInput);
+}
+
+#[test]
+fn import_restores_server_rows_for_existing_profiles_only() {
+    let (engine, _bus) = make_engine(vec![keepalive_def()]);
+    sample_profile(engine_db(&engine), "prof1");
+    engine
+        .set(
+            Scope::Server,
+            ScopeKey::Profile("prof1".into()),
+            "ssh.keepalive_interval_s",
+            &json!({"t":"int","v":77}),
+        )
+        .unwrap();
+    let doc = engine.export().unwrap();
+    engine
+        .reset(
+            Scope::Server,
+            ScopeKey::Profile("prof1".into()),
+            "ssh.keepalive_interval_s",
+        )
+        .unwrap();
+    let applied = engine.import(&doc).unwrap();
+    assert_eq!(applied, 1);
+    let eff = engine
+        .get_effective(Some("prof1"), None, "ssh.keepalive_interval_s")
+        .unwrap();
+    assert_eq!(eff.value, json!({"t":"int","v":77}));
+    // Import targeting a missing profile fails cleanly.
+    let doc = json!({
+        "format":1,"globals":{},
+        "servers":{"ghost":{"ssh.keepalive_interval_s":{"t":"int","v":10}}}
+    });
+    let err = engine.import(&doc).unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}
+
 fn engine_db(engine: &SettingsEngine) -> &Db {
     engine.db_ref()
 }

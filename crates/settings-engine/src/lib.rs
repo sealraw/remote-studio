@@ -55,6 +55,10 @@ impl SettingsEngine {
         SettingsRepo::new(self.db.clone())
     }
 
+    fn ui_repo(&self) -> app_db::repo::settings_ui::SettingsUiRepo {
+        app_db::repo::settings_ui::SettingsUiRepo::new(self.db.clone())
+    }
+
     /// Registry-backed definition lookup.
     pub fn def(&self, id: &str) -> AppResult<&SettingDef> {
         self.registry.def(id)
@@ -185,6 +189,11 @@ impl SettingsEngine {
         }
         self.cache_invalidate(id);
         self.emit_changed(id, &normalized);
+        // UI recent-changes tracking (Global scope only — the Settings
+        // Center list is global-scope; server rows keep their own path).
+        if scope == Scope::Global {
+            self.ui_repo().recent_record(id, now_ms)?;
+        }
         Ok(())
     }
 
@@ -214,6 +223,9 @@ impl SettingsEngine {
             // Emit the now-effective value so Immediate consumers re-read.
             let eff = self.get_effective(None, None, id)?;
             self.emit_changed(id, &eff.value);
+            if scope == Scope::Global {
+                self.ui_repo().recent_remove(id)?;
+            }
         }
         Ok(removed)
     }
@@ -229,6 +241,10 @@ impl SettingsEngine {
             self.bus.publish(Event::Settings(SettingsEvent::Reset {
                 scope: Scope::Global.tag().into(),
             }));
+            let ui = self.ui_repo();
+            for id in self.registry.ids() {
+                let _ = ui.recent_remove(&id);
+            }
         }
         Ok(n)
     }
@@ -238,11 +254,231 @@ impl SettingsEngine {
         Ok(self.registry.def(id)?.applies)
     }
 
+    /// Settings Center search (UX contract docs/03-settings/settings-architecture.md):
+    /// scores every registered definition over id, description and keywords.
+    /// Ranking: id prefix > id substring > keyword hit > description hit;
+    /// ties keep registry order. Empty query returns everything.
+    pub fn search(&self, query: &str) -> AppResult<Vec<SearchHit>> {
+        let q = query.trim().to_lowercase();
+        let mut hits: Vec<SearchHit> = Vec::new();
+        for (idx, id) in self.registry.ids().into_iter().enumerate() {
+            let def = self.registry.def(&id)?;
+            // Empty query matches everything at best score; an id prefix hit
+            // also scores 0.
+            let score = if q.is_empty() || def.id.to_lowercase().starts_with(&q) {
+                0
+            } else if def.id.to_lowercase().contains(&q) {
+                1
+            } else if def.keywords.iter().any(|k| k.to_lowercase().contains(&q)) {
+                2
+            } else if def.description.to_lowercase().contains(&q) {
+                3
+            } else {
+                continue;
+            };
+            hits.push(SearchHit {
+                id: id.clone(),
+                score: (score, idx),
+            });
+        }
+        hits.sort_by_key(|h| h.score);
+        Ok(hits)
+    }
+
+    /// Resets every stored GLOBAL value whose id is under `prefix.` (e.g.
+    /// `"terminal"` resets `terminal.*`). Server rows are never touched
+    /// (spec §14.1). Returns the number of rows removed.
+    pub fn reset_category(&self, prefix: &str) -> AppResult<usize> {
+        if prefix.is_empty() {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "category prefix must not be empty",
+            ));
+        }
+        let with_dot = format!("{prefix}.");
+        let targets: Vec<String> = self
+            .registry
+            .ids()
+            .into_iter()
+            .filter(|id| id == prefix || id.starts_with(&with_dot))
+            .collect();
+        if targets.is_empty() {
+            return Err(AppError::new(
+                ErrorCode::NotFound,
+                format!("no settings under category {prefix}"),
+            ));
+        }
+        let repo = self.repo();
+        let mut removed = 0;
+        for id in &targets {
+            if repo.delete_global(id)? {
+                removed += 1;
+                self.cache_invalidate(id);
+                let eff = self.get_effective(None, None, id)?;
+                self.emit_changed(id, &eff.value);
+            }
+        }
+        if removed > 0 {
+            self.bus.publish(Event::Settings(SettingsEvent::Reset {
+                scope: Scope::Global.tag().into(),
+            }));
+        }
+        Ok(removed)
+    }
+
+    /// Export: every explicitly-set value (global + per-profile rows) as
+    /// portable JSON. SecretRef-typed settings are EXCLUDED entirely — an
+    /// export never carries secret references, so an unencrypted file cannot
+    /// leak secret identity/shape.
+    pub fn export(&self) -> AppResult<serde_json::Value> {
+        let repo = self.repo();
+        let mut globals = serde_json::Map::new();
+        for stored in repo.list_global()? {
+            if self.registry.def(&stored.id)?.value_type == ValueType::SecretRef {
+                continue;
+            }
+            let raw: Json =
+                serde_json::from_str(&stored.value).map_err(|_| corrupt_export(&stored.id))?;
+            globals.insert(stored.id.clone(), raw);
+        }
+        let mut servers = serde_json::Map::new();
+        for (profile_id, stored) in repo.list_server()? {
+            if self.registry.def(&stored.id)?.value_type == ValueType::SecretRef {
+                continue;
+            }
+            let raw: Json =
+                serde_json::from_str(&stored.value).map_err(|_| corrupt_export(&stored.id))?;
+            servers
+                .entry(profile_id)
+                .or_insert_with(|| Json::Object(serde_json::Map::new()))
+                .as_object_mut()
+                .expect("object")
+                .insert(stored.id.clone(), raw);
+        }
+        Ok(serde_json::json!({
+            "format": 1,
+            "globals": globals,
+            "servers": servers,
+        }))
+    }
+
+    /// Import: validates EVERY entry against the registry before applying
+    /// anything (transactional semantics at the engine layer: an invalid
+    /// entry aborts with a typed error naming the first offender and no
+    /// partial application). Global rows are written through the normal
+    /// `set` path (validation + events); per-profile rows only when the
+    /// profile exists.
+    pub fn import(&self, doc: &Json) -> AppResult<usize> {
+        let obj = doc.as_object().ok_or_else(|| {
+            AppError::new(ErrorCode::InvalidInput, "settings import: not an object")
+        })?;
+        if obj.get("format").and_then(Json::as_i64) != Some(1) {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "settings import: unsupported format (expected 1)",
+            ));
+        }
+        let mut entries: Vec<(Scope, Option<String>, String, Json)> = Vec::new();
+        let globals = obj.get("globals").and_then(Json::as_object);
+        if let Some(map) = globals {
+            for (id, raw) in map {
+                let def = self.registry.def(id).map_err(|_| bad_entry(id))?;
+                if def.value_type == ValueType::SecretRef {
+                    return Err(AppError::new(
+                        ErrorCode::InvalidInput,
+                        format!("settings import refuses SecretRef entry: {id}"),
+                    ));
+                }
+                def.validate_value(raw).map_err(|_e| bad_entry(id))?;
+                entries.push((Scope::Global, None, id.clone(), raw.clone()));
+            }
+        }
+        let servers = obj.get("servers").and_then(Json::as_object);
+        if let Some(map) = servers {
+            for (profile_id, inner) in map {
+                let inner = inner.as_object().ok_or_else(|| bad_entry(profile_id))?;
+                for (id, raw) in inner {
+                    let def = self.registry.def(id).map_err(|_| bad_entry(id))?;
+                    if def.value_type == ValueType::SecretRef {
+                        return Err(AppError::new(
+                            ErrorCode::InvalidInput,
+                            format!("settings import refuses SecretRef entry: {id}"),
+                        ));
+                    }
+                    def.validate_value(raw).map_err(|_| bad_entry(id))?;
+                    entries.push((
+                        Scope::Server,
+                        Some(profile_id.clone()),
+                        id.clone(),
+                        raw.clone(),
+                    ));
+                }
+            }
+        }
+        // Profiles must exist for server rows (first offender aborts).
+        for (_, pid, id, _) in entries.iter().filter(|(s, _, _, _)| *s == Scope::Server) {
+            let pid = pid.as_deref().expect("server entry carries profile id");
+            if !self.repo().profile_exists(pid)? {
+                return Err(AppError::new(
+                    ErrorCode::NotFound,
+                    format!("settings import: profile {pid} missing (setting {id})"),
+                ));
+            }
+        }
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let _ = now_ms;
+        let mut applied = 0;
+        for (scope, pid, id, raw) in entries {
+            match (scope, pid) {
+                (Scope::Global, _) => {
+                    self.set(Scope::Global, ScopeKey::Profile(String::new()), &id, &raw)?;
+                }
+                (Scope::Server, Some(pid)) => {
+                    self.set(Scope::Server, ScopeKey::Profile(pid), &id, &raw)?;
+                }
+                _ => unreachable!("only global/server entries are staged"),
+            }
+            applied += 1;
+        }
+        Ok(applied)
+    }
+
     /// Read-only DB reference (tests, diagnostics).
     pub fn db_ref(&self) -> &Db {
         &self.db
     }
+    /// All registered definitions (registry order) — UI view layer.
+    pub fn defs(&self) -> Vec<SettingDef> {
+        self.registry
+            .ids()
+            .into_iter()
+            .filter_map(|id| self.registry.def(&id).ok())
+            .cloned()
+            .collect()
+    }
+}
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    pub id: String,
+    pub(crate) score: (u8, usize),
+}
+
+fn bad_entry(id: &str) -> AppError {
+    AppError::new(
+        ErrorCode::InvalidInput,
+        format!("settings import: invalid entry {id}"),
+    )
+}
+
+fn corrupt_export(id: &str) -> AppError {
+    AppError::new(ErrorCode::Database, format!("stored value corrupt: {id}"))
+}
+
+impl SettingsEngine {
     fn checked_value(&self, id: &str, stored: &StoredSetting) -> AppResult<Json> {
         let raw: Json = serde_json::from_str(&stored.value).map_err(|e| {
             AppError::new(ErrorCode::Database, format!("stored value corrupt: {id}")).with_fields(

@@ -75,7 +75,10 @@ impl SshdFixture {
         // sshd exits silently when the privilege-separation directory is
         // absent (tmpfs /run is wiped on reboot; on CI images the package's
         // tmpfiles.d entry may not have run). Provision it unconditionally.
-        run(&PathBuf::from("sudo"), &["-n", "mkdir", "-p", "-m", "0755", "/run/sshd"])?;
+        run(
+            &PathBuf::from("sudo"),
+            &["-n", "mkdir", "-p", "-m", "0755", "/run/sshd"],
+        )?;
 
         // Password: random per run (never committed). User + home setup is
         // serialized process-wide: concurrent spawns each checked `id` and
@@ -253,9 +256,15 @@ fn reconcile_test_home() -> Result<(), String> {
         .unwrap_or(false);
     if !owned {
         run(&PathBuf::from("sudo"), &["-n", "rm", "-rf", "/home/rstest"])?;
-        run(&PathBuf::from("sudo"), &["-n", "mkdir", "-p", "-m", "0750", "/home/rstest"])?;
+        run(
+            &PathBuf::from("sudo"),
+            &["-n", "mkdir", "-p", "-m", "0750", "/home/rstest"],
+        )?;
     }
-    run(&PathBuf::from("sudo"), &["-n", "chmod", "0750", "/home/rstest"])?;
+    run(
+        &PathBuf::from("sudo"),
+        &["-n", "chmod", "0750", "/home/rstest"],
+    )?;
     run(
         &PathBuf::from("sudo"),
         &["-n", "chown", &format!("{uid}:{gid}"), "/home/rstest"],
@@ -279,8 +288,7 @@ fn assert_test_user_chdir() -> Result<(), String> {
         ])
         .output()
         .map_err(|e| e.to_string())?;
-    let ok =
-        out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "/home/rstest";
+    let ok = out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "/home/rstest";
     if ok {
         Ok(())
     } else {

@@ -173,6 +173,45 @@ impl SettingsRepo {
         .optional()
         .map_err(|e| db_err("settings.get_protocol_map", e))
     }
+
+    /// Per-server overrides: all rows as (profile_id, setting).
+    pub fn list_server(&self) -> AppResult<Vec<(String, StoredSetting)>> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT profile_id, setting_id, value_type, value, updated_at
+                 FROM server_settings ORDER BY profile_id, setting_id",
+            )
+            .map_err(|e| db_err("settings.list_server prepare", e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    StoredSetting {
+                        id: r.get(1)?,
+                        value_type: r.get(2)?,
+                        value: r.get(3)?,
+                        updated_at: r.get(4)?,
+                        category: None,
+                    },
+                ))
+            })
+            .map_err(|e| db_err("settings.list_server query", e))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| db_err("settings.list_server collect", e))
+    }
+    /// Whether a profile row exists (import validation for server rows).
+    pub fn profile_exists(&self, profile_id: &str) -> AppResult<bool> {
+        let conn = self.conn();
+        conn.query_row(
+            "SELECT 1 FROM connection_profiles WHERE id = ?1",
+            params![profile_id],
+            |_| Ok(()),
+        )
+        .optional()
+        .map(|o| o.is_some())
+        .map_err(|e| db_err("settings.profile_exists", e))
+    }
 }
 
 fn tx_begin(conn: &mut Connection) -> AppResult<rusqlite::Transaction<'_>> {

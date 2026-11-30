@@ -152,6 +152,7 @@ private sealed interface Screen {
     data object Home : Screen
     data object Profiles : Screen
     data object KnownHosts : Screen
+    data object Settings : Screen
     data object Diagnostics : Screen
     data class Terminal(val sessionId: String) : Screen
     data class Vnc(val profileId: String) : Screen
@@ -187,8 +188,8 @@ private fun AppRoot() {
             is Screen.Home -> HomeScreen(
                 onProfiles = { screen = Screen.Profiles },
                 onDiagnostics = { screen = Screen.Diagnostics },
+                onSettings = { screen = Screen.Settings },
                 onTerminal = { sid -> screen = Screen.Terminal(sid) },
-                refresh = { vaultStatus = Core.vaultStatus() },
             )
             is Screen.Profiles -> ProfilesScreen(
                 onOpen = { sid -> screen = Screen.Terminal(sid) },
@@ -218,6 +219,7 @@ private fun AppRoot() {
                 onClose = { screen = Screen.Profiles },
             )
             is Screen.Diagnostics -> DiagnosticsScreen(onClose = { screen = Screen.Home })
+            is Screen.Settings -> SettingsScreen(onClose = { screen = Screen.Home })
             is Screen.Monitor -> MonitorScreen(
                 profileId = s.profileId,
                 onClose = { screen = Screen.Profiles },
@@ -283,6 +285,7 @@ private fun HomeScreen(
         Text("core version: ${runCatching { Core.coreVersion() }.getOrElse { "error" }}")
         Button(onClick = onProfiles) { Text("Hosts") }
         OutlinedButton(onClick = onDiagnostics) { Text("Network diagnostics") }
+        OutlinedButton(onClick = onSettings) { Text("Settings") }
         Text("Live sessions", style = MaterialTheme.typography.titleMedium)
         LaunchedEffect(Unit) {
             sessions = runCatching {
@@ -940,6 +943,244 @@ private data class MdnsRow(
     val responder: String,
 )
 private data class PortRow(val port: Int, val open: Boolean, val service: String)
+
+/**
+ * P8-01 Settings Center (docs/03-settings/settings-architecture.md UX
+ * contract): search box, favorites section, category groups, typed editors
+ * (int/float field, enum variants, bool toggle), description + application
+ * point badge, reset single/category/all with confirmation, export/import.
+ * All state lives in the core (favorites + recent in app-db; values in
+ * settings-engine).
+ */
+@Composable
+private fun SettingsScreen(onClose: () -> Unit) {
+    var rows by remember { mutableStateOf(listOf<Core.SettingsRow>()) }
+    var query by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var pendingReset by remember { mutableStateOf<Core.SettingsRow?>(null) }
+    var pendingResetCategory by remember { mutableStateOf<String?>(null) }
+    var confirmAllReset by remember { mutableStateOf(false) }
+    var transferText by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun reload() {
+        scope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                if (query.isBlank()) Core.settingsRows() else Core.settingsSearchRows(query)
+            }
+            withContext(Dispatchers.Main) {
+                result.onSuccess { rows = it }
+                    .onFailure { e -> error = e.message }
+            }
+        }
+    }
+    LaunchedEffect(Unit) { reload() }
+
+    fun applyValue(row: Core.SettingsRow, json: String) {
+        scope.launch(Dispatchers.IO) {
+            val r = runCatching { Core.settingsSet(row.id, json) }
+            withContext(Dispatchers.Main) { r.onFailure { e -> error = e.message } }
+            reload()
+        }
+    }
+
+    fun resetCategory(prefix: String) {
+        scope.launch(Dispatchers.IO) {
+            val r = runCatching { Core.settingsResetCategory(prefix) }
+            withContext(Dispatchers.Main) { r.onFailure { e -> error = e.message } }
+            reload()
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Settings", style = MaterialTheme.typography.titleLarge)
+            OutlinedButton(onClick = onClose) { Text("Back") }
+        }
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it; reload() },
+            label = { Text("Search settings") },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = {
+                scope.launch(Dispatchers.IO) {
+                    val doc = runCatching { Core.settingsExport() }
+                    withContext(Dispatchers.Main) {
+                        doc.onSuccess { transferText = it }
+                            .onFailure { e -> error = e.message }
+                    }
+                }
+            }) { Text("Export") }
+            OutlinedButton(onClick = {
+                val txt = transferText
+                if (txt == null) {
+                    error = "Export first (or paste a document below)"
+                } else {
+                    scope.launch(Dispatchers.IO) {
+                        val r = runCatching { Core.settingsImport(txt) }
+                        withContext(Dispatchers.Main) {
+                            r.onSuccess { n -> error = "Imported $n settings" }
+                                .onFailure { e -> error = e.message }
+                        }
+                        reload()
+                    }
+                }
+            }) { Text("Import shown") }
+            OutlinedButton(onClick = { confirmAllReset = true }) { Text("Reset all") }
+        }
+        transferText?.let { txt ->
+            OutlinedTextField(
+                value = txt,
+                onValueChange = { transferText = it },
+                label = { Text("Export/import document (JSON)") },
+                modifier = Modifier.fillMaxWidth().height(140.dp),
+            )
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+
+        if (query.isBlank()) {
+            val favs = rows.filter { it.favorite }
+            if (favs.isNotEmpty()) {
+                Text("Favorites", style = MaterialTheme.typography.titleMedium)
+                favs.forEach { row ->
+                    SettingsRowView(row, onApply = ::applyValue, onReset = { pendingReset = row })
+                }
+            }
+            rows.groupBy { it.category }.toSortedMap().forEach { (cat, catRows) ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(cat, style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = { pendingResetCategory = cat }) { Text("Reset $cat") }
+                }
+                catRows.forEach { row ->
+                    SettingsRowView(row, onApply = ::applyValue, onReset = { pendingReset = row })
+                }
+            }
+        } else {
+            if (rows.isEmpty()) Text("No settings match \"$query\".")
+            rows.forEach { row ->
+                SettingsRowView(row, onApply = ::applyValue, onReset = { pendingReset = row })
+            }
+        }
+    }
+
+    pendingReset?.let { row ->
+        AlertDialog(
+            onDismissRequest = { pendingReset = null },
+            title = { Text("Reset ${row.id}?") },
+            text = { Text("Restores the default value.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val d = row.default
+                    applyValue(row, org.json.JSONObject(mapOf("t" to d.t, "v" to d.v)).toString())
+                    pendingReset = null
+                }) { Text("Reset") }
+            },
+            dismissButton = { TextButton(onClick = { pendingReset = null }) { Text("Cancel") } },
+        )
+    }
+    pendingResetCategory?.let { cat ->
+        AlertDialog(
+            onDismissRequest = { pendingResetCategory = null },
+            title = { Text("Reset all \"$cat\" settings?") },
+            text = { Text("Every $cat.* override returns to its default.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    resetCategory(cat)
+                    pendingResetCategory = null
+                }) { Text("Reset") }
+            },
+            dismissButton = { TextButton(onClick = { pendingResetCategory = null }) { Text("Cancel") } },
+        )
+    }
+    if (confirmAllReset) {
+        AlertDialog(
+            onDismissRequest = { confirmAllReset = false },
+            title = { Text("Reset ALL settings?") },
+            text = { Text("Every global override returns to its default. Per-server rows are kept.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmAllReset = false
+                    scope.launch(Dispatchers.IO) {
+                        val cats = runCatching {
+                            Core.settingsRows().map { it.category }.distinct()
+                        }.getOrDefault(emptyList())
+                        cats.forEach { cat -> runCatching { Core.settingsResetCategory(cat) } }
+                        withContext(Dispatchers.Main) { reload() }
+                    }
+                }) { Text("Reset all") }
+            },
+            dismissButton = { TextButton(onClick = { confirmAllReset = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** One settings row: favorite star, description, application-point badge,
+ * typed editor (bool toggle / enum variants / numeric field), reset. */
+@Composable
+private fun SettingsRowView(
+    row: Core.SettingsRow,
+    onApply: (Core.SettingsRow, String) -> Unit,
+    onReset: (Core.SettingsRow) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                if (row.favorite) "★" else "☆",
+                modifier = Modifier.clickable { runCatching { Core.settingsFavoriteToggle(row.id) } },
+            )
+            Text(row.id, style = MaterialTheme.typography.titleSmall)
+        }
+        Text(row.description, style = MaterialTheme.typography.bodySmall)
+        Text(
+            "applies: ${row.applies.removePrefix("ApplicationPoint.")} · scope: ${row.scopes.joinToString("/")}",
+            style = MaterialTheme.typography.labelSmall,
+        )
+        when (row.valueType) {
+            "bool" -> Row {
+                Text(if (row.value.asBoolean == true) "on" else "off")
+                TextButton(onClick = {
+                    onApply(row, """{"t":"bool","v":${row.value.asBoolean != true}}""")
+                }) { Text(if (row.value.asBoolean == true) "Turn off" else "Turn on") }
+            }
+            "enum" -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                (row.enumVariants ?: emptyList()).forEach { variant ->
+                    OutlinedButton(
+                        onClick = { onApply(row, """{"t":"enum","v":"$variant"}""") },
+                        enabled = row.value.asString != variant,
+                    ) { Text(if (row.value.asString == variant) "● $variant" else variant) }
+                }
+            }
+            "int", "float" -> Row {
+                val isInt = row.valueType == "int"
+                val cur = if (isInt) row.value.asInt?.toString() else row.value.asDouble?.toString()
+                var txt by remember(row.id, row.changedAtMs) { mutableStateOf(cur ?: "") }
+                OutlinedTextField(
+                    value = txt,
+                    onValueChange = { txt = it },
+                    modifier = Modifier.height(56.dp),
+                    label = {
+                        val min = row.rangeMin?.toInt()
+                        val max = row.rangeMax?.toInt()
+                        if (min != null && max != null) Text("$min–$max") else Text("value")
+                    },
+                )
+                TextButton(
+                    enabled = txt.isNotBlank(),
+                    onClick = {
+                        onApply(row, if (isInt) """{"t":"int","v":${txt.toInt()}}""" else """{"t":"float","v":${txt.toDouble()}}""")
+                    },
+                ) { Text("Set") }
+            }
+            else -> Text("value: ${row.value.v}", style = MaterialTheme.typography.bodySmall)
+        }
+        TextButton(onClick = { onReset(row) }) { Text("Reset") }
+    }
+}
 
 @Composable
 private fun DiagnosticsScreen(onClose: () -> Unit) {

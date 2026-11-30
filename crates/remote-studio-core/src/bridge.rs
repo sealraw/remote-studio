@@ -2718,3 +2718,298 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_automationTaskDelete(
         throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
     }
 }
+
+// ----- P8-01 Settings Center -----
+
+/// `settingsAll(): String` — every registered definition + current global
+/// effective value. Wire contract (SettingsRow):
+/// `{id, valueType, default:{t,v}, range:{min,max}|null,
+///   enumVariants:[..]|null, scopes:["global"|..], description,
+///   keywords:[..], applies, value:{t,v}|null, favorite, changedAtMs|null}`.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_settingsAll<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+) -> JString<'local> {
+    settings_rows(env, None)
+}
+
+/// `settingsSearch(query): String` — ranked setting ids (see `settingsAll`
+/// row contract).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_settingsSearch<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    query: JString,
+) -> JString<'local> {
+    let q: String = match env.get_string(&query) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "settingsSearch: bad query");
+            return null_jstring();
+        }
+    };
+    settings_rows(env, Some(&q))
+}
+
+/// Shared row assembly for `settingsAll`/`settingsSearch`.
+fn settings_rows<'local>(env: &mut JNIEnv<'local>, query: Option<&str>) -> JString<'local> {
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let ui = app_db::repo::settings_ui::SettingsUiRepo::new(rt.db().clone());
+    let favorites = ui.favorites().unwrap_or_default();
+    let recent = ui.recent(50).unwrap_or_default();
+    let engine = rt.settings();
+    let rows: Vec<serde_json::Value> = match query {
+        None => engine
+            .defs()
+            .iter()
+            .map(|d| settings_row(engine, &ui, d, &favorites, &recent))
+            .collect(),
+        Some(q) => match engine.search(q) {
+            Ok(hits) => {
+                let ids: std::collections::HashSet<&str> =
+                    hits.iter().map(|h| h.id.as_str()).collect();
+                engine
+                    .defs()
+                    .iter()
+                    .filter(|d| ids.contains(d.id.as_str()))
+                    .map(|d| settings_row(engine, &ui, d, &favorites, &recent))
+                    .collect()
+            }
+            Err(e) => {
+                throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+                return null_jstring();
+            }
+        },
+    };
+    jstring_from(
+        env,
+        &serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into()),
+    )
+}
+
+/// One settings row for the UI (see `settingsAll` contract).
+fn settings_row(
+    engine: &settings_engine::SettingsEngine,
+    ui: &app_db::repo::settings_ui::SettingsUiRepo,
+    def: &settings_engine::SettingDef,
+    favorites: &[String],
+    recent: &[(String, i64)],
+) -> serde_json::Value {
+    let value = engine
+        .get_effective(None, None, &def.id)
+        .ok()
+        .map(|eff| eff.value)
+        .unwrap_or_else(|| def.default.clone());
+    let changed_at = recent
+        .iter()
+        .find(|(id, _)| id == &def.id)
+        .map(|(_, ts)| *ts);
+    let range = def
+        .range
+        .map(|r| serde_json::json!({"min": r.min, "max": r.max}));
+    serde_json::json!({
+        "id": def.id,
+        "valueType": def.value_type.tag(),
+        "default": def.default,
+        "range": range,
+        "enumVariants": def.enum_variants,
+        "scopes": def.allowed_scopes.iter().map(|s| s.tag()).collect::<Vec<_>>(),
+        "description": def.description,
+        "keywords": def.keywords,
+        "applies": format!("{:?}", def.applies),
+        "value": value,
+        "favorite": favorites.iter().any(|f| f == &def.id),
+        "changedAtMs": changed_at,
+    })
+}
+
+/// `settingsFavoriteToggle(id): boolean` — new favorite state.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_settingsFavoriteToggle<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    setting_id: JString,
+) -> jboolean {
+    let id: String = match env.get_string(&setting_id) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "settingsFavoriteToggle: bad id");
+            return 0;
+        }
+    };
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return 0;
+        }
+    };
+    let ui = app_db::repo::settings_ui::SettingsUiRepo::new(rt.db().clone());
+    match ui.favorite_toggle(&id) {
+        Ok(on) => i8::from(on),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            0
+        }
+    }
+}
+
+/// `settingsFavorites(): String` — favorited ids, sorted.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_settingsFavorites<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+) -> JString<'local> {
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let ui = app_db::repo::settings_ui::SettingsUiRepo::new(rt.db().clone());
+    match ui.favorites() {
+        Ok(ids) => jstring_from(
+            env,
+            &serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into()),
+        ),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `settingsRecent(limit): String` — recently changed ids, newest first.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_settingsRecent<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    limit: jint,
+) -> JString<'local> {
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let ui = app_db::repo::settings_ui::SettingsUiRepo::new(rt.db().clone());
+    match ui.recent(limit.max(0) as u32) {
+        Ok(ids) => jstring_from(
+            env,
+            &serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into()),
+        ),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `settingsResetCategory(prefix): int` — rows removed.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_settingsResetCategory<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    prefix: JString,
+) -> jint {
+    let p: String = match env.get_string(&prefix) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "settingsResetCategory: bad prefix");
+            return -1;
+        }
+    };
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return -1;
+        }
+    };
+    match rt.settings().reset_category(&p) {
+        Ok(n) => n as jint,
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            -1
+        }
+    }
+}
+
+/// `settingsExport(): String` — portable JSON doc (SecretRef-free).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_settingsExport<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+) -> JString<'local> {
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    match rt.settings().export() {
+        Ok(doc) => jstring_from(
+            env,
+            &serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".into()),
+        ),
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `settingsImport(json): int` — rows applied; validates all before applying.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_settingsImport<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    doc_json: JString,
+) -> jint {
+    let raw: String = match env.get_string(&doc_json) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(_) => {
+            throw(env, "settingsImport: bad json");
+            return -1;
+        }
+    };
+    let doc: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            throw(env, &format!("settingsImport: bad json: {e}"));
+            return -1;
+        }
+    };
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return -1;
+        }
+    };
+    match rt.settings().import(&doc) {
+        Ok(n) => n as jint,
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            -1
+        }
+    }
+}
