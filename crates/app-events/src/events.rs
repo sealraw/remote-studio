@@ -168,6 +168,25 @@ pub enum MonitorEvent {
     },
 }
 
+/// Raised application errors (category `Error`). Published at the centralized
+/// bridge error-conversion points and service boundaries — never inside retry
+/// loops. The DiagnosticsService persists these into a bounded store (P8-02).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data")]
+pub enum ErrorEvent {
+    /// An `AppError` crossed a wired boundary (bridge export / service call).
+    Raised {
+        /// Stable machine-readable error code tag (e.g. `connect_failed`).
+        code: String,
+        /// Human-readable message (safe to display; never contains secrets).
+        message: String,
+        /// Profile the error is correlated to, when known.
+        profile_id: Option<String>,
+        /// Session the error is correlated to, when known.
+        session_id: Option<u64>,
+    },
+}
+
 /// The bus-wide event enum. `Lagged` is synthetic (bus informs consumer).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]

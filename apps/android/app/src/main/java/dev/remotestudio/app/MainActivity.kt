@@ -190,6 +190,7 @@ private fun AppRoot() {
                 onDiagnostics = { screen = Screen.Diagnostics },
                 onSettings = { screen = Screen.Settings },
                 onTerminal = { sid -> screen = Screen.Terminal(sid) },
+                refresh = { vaultStatus = Core.vaultStatus() },
             )
             is Screen.Profiles -> ProfilesScreen(
                 onOpen = { sid -> screen = Screen.Terminal(sid) },
@@ -273,6 +274,7 @@ private fun CreateVaultScreen(onCreated: () -> Unit) {
 private fun HomeScreen(
     onProfiles: () -> Unit,
     onDiagnostics: () -> Unit,
+    onSettings: () -> Unit,
     onTerminal: (String) -> Unit,
     refresh: () -> Unit,
 ) {
