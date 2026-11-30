@@ -45,6 +45,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "settings_ui",
         sql: include_str!("../../../migrations/0006_settings_ui.sql"),
     },
+    Migration {
+        version: 7,
+        name: "diagnostics",
+        sql: include_str!("../../../migrations/0007_diagnostics.sql"),
+    },
 ];
 
 /// Ensures the bookkeeping table exists (idempotent, outside version flow).
@@ -131,7 +136,7 @@ mod tests {
         // Full forward path applies all embedded migrations.
         apply_pending(&conn).unwrap();
         let v = current_version(&conn).unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, 7);
 
         // Failure path: start from v1 state, then break v2 by pre-creating
         // backup_jobs (v2 creates it) — CREATE fails and the whole v2

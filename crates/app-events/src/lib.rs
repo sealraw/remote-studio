@@ -8,7 +8,7 @@
 //! persisted by the audit subsystem (future crate), never by the bus.
 
 pub mod events;
-pub use events::{Event, MonitorEvent};
+pub use events::{ErrorEvent, Event, MonitorEvent};
 
 use std::fmt;
 use std::time::SystemTime;

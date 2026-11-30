@@ -9,6 +9,7 @@ pub mod automation {
     pub use app_db::repo::automation::{Outcome, RunRow, ScheduledTask, Snippet};
     pub use automation_engine::{AutomationService, RunResult, MAX_OUTPUT_BYTES};
 }
+pub mod diagnostics;
 pub mod monitor;
 pub mod rdp;
 pub mod runtime;

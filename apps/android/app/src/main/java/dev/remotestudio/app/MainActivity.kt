@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -1307,6 +1308,102 @@ private fun DiagnosticsScreen(onClose: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
             )
         }
+        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+        ErrorLogSection()
+    }
+}
+
+/** P8-02: persisted error log viewer (newest first, code filter, clear). */
+@Composable
+private fun ErrorLogSection() {
+    var rows by remember { mutableStateOf(listOf<Core.DiagnosticRow>()) }
+    var codeFilter by remember { mutableStateOf<String?>(null) }
+    var detail by remember { mutableStateOf<Core.DiagnosticRow?>(null) }
+    var confirmClear by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun reload() {
+        scope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                Core.diagnosticsLogRows(filterJson = codeFilter?.let { c ->
+                    org.json.JSONObject().put("code", c).toString()
+                })
+            }
+            withContext(Dispatchers.Main) {
+                result.onSuccess { rows = it }
+                    .onFailure { e -> error = e.message }
+            }
+        }
+    }
+    LaunchedEffect(codeFilter) { reload() }
+
+    Text("Persisted errors", style = MaterialTheme.typography.titleMedium)
+    if (rows.isEmpty()) {
+        Text("No errors recorded.", style = MaterialTheme.typography.bodySmall)
+    } else {
+        val codes = rows.map { it.code }.distinct().sorted()
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(codes) { c ->
+                TextButton(onClick = { codeFilter = if (codeFilter == c) null else c }) {
+                    Text(if (codeFilter == c) "● $c" else c)
+                }
+            }
+        }
+    }
+    rows.forEach { row ->
+        Column(modifier = Modifier.fillMaxWidth().clickable { detail = row }) {
+            Text(
+                "[${row.code}] ${row.message}",
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+            )
+            Text(
+                java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US)
+                    .format(java.util.Date(row.tsMs)),
+                style = MaterialTheme.typography.labelSmall,
+            )
+        }
+    }
+    TextButton(onClick = { confirmClear = true }) { Text("Clear log") }
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+
+    detail?.let { d ->
+        AlertDialog(
+            onDismissRequest = { detail = null },
+            title = { Text("[${d.code}]") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(d.message)
+                    Text("at ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date(d.tsMs))}", style = MaterialTheme.typography.labelSmall)
+                    d.profileId?.let { Text("profile: $it", style = MaterialTheme.typography.labelSmall) }
+                    d.sessionId?.let { Text("session: $it", style = MaterialTheme.typography.labelSmall) }
+                    Text("id ${d.id} · ${d.category}", style = MaterialTheme.typography.labelSmall)
+                }
+            },
+            confirmButton = { TextButton(onClick = { detail = null }) { Text("Close") } },
+        )
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear diagnostics log?") },
+            text = { Text("All ${rows.size} persisted error rows will be deleted.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    scope.launch(Dispatchers.IO) {
+                        val r = runCatching { Core.diagnosticsClearCount() }
+                        withContext(Dispatchers.Main) {
+                            r.onSuccess { n -> error = "Cleared $n rows" }
+                                .onFailure { e -> error = e.message }
+                        }
+                        reload()
+                    }
+                }) { Text("Clear") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        )
     }
 }
 

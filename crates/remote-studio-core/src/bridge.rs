@@ -31,6 +31,23 @@ pub(crate) fn throw(env: &mut JNIEnv, msg: &str) {
     let _ = env.throw_new("dev/remotestudio/core/CoreException", msg);
 }
 
+/// Throws `msg` AND publishes the raised error to the diagnostics bus (P8-02).
+/// Profile/session attribution is unknown at the bridge boundary (the JNI
+/// layer has no session registry access); rows carry `code` + `message` +
+/// timestamp. No-op when the runtime is absent (pre-init failures).
+pub(crate) fn throw_error(env: &mut JNIEnv, code: app_errors::ErrorCode, message: &str) {
+    throw(env, &format!("[{}] {}", error_code_tag(code), message));
+    if let Ok(rt) = take_runtime() {
+        rt.bus()
+            .publish(app_events::Event::Error(app_events::ErrorEvent::Raised {
+                code: error_code_tag(code).into(),
+                message: message.to_string(),
+                profile_id: None,
+                session_id: None,
+            }));
+    }
+}
+
 pub(crate) fn jstring_from<'local>(env: &mut JNIEnv<'local>, s: &str) -> JString<'local> {
     match env.new_string(s) {
         Ok(s) => s,
@@ -462,7 +479,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_profileCreate<'local>(
     match result {
         Ok(id) => jstring_from(env, &id),
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -515,7 +532,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_terminalConnect<'local>(
     match svc.connect(&pid, rt.manager()) {
         Ok(sid) => jstring_from(env, &sid),
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -807,7 +824,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_vncConnect<'local>(
     match svc.connect(&rt, &pid) {
         Ok(sid) => jstring_from(env, &sid),
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -855,7 +872,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_vncFrame<'local>(
             }
         },
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             unsafe { JByteArray::from_raw(std::ptr::null_mut() as jni::sys::jbyteArray) }
         }
     }
@@ -886,7 +903,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_vncSize<'local>(
     match svc.frame(&sid) {
         Ok((_, w, h)) => jstring_from(env, &format!("{{\"w\":{w},\"h\":{h}}}")),
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -918,7 +935,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_vncPointer(
         }
     };
     if let Err(e) = svc.pointer(&sid, button_mask as u8, x as u16, y as u16) {
-        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+        throw_error(env, e.code, &e.message);
     }
 }
 
@@ -947,7 +964,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_vncKey(
         }
     };
     if let Err(e) = svc.key(&sid, down != 0, keysym as u32) {
-        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+        throw_error(env, e.code, &e.message);
     }
 }
 
@@ -982,7 +999,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_vncCut(
         }
     };
     if let Err(e) = svc.cut_text(&sid, &text) {
-        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+        throw_error(env, e.code, &e.message);
     }
 }
 
@@ -1016,7 +1033,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_vncClose(
         }
     };
     if let Err(e) = svc.close(&rt, &sid) {
-        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+        throw_error(env, e.code, &e.message);
     }
 }
 
@@ -1084,7 +1101,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_rdpConnect<'local>(
     match svc.connect(&rt, &pid) {
         Ok(sid) => jstring_from(env, &sid),
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -1132,7 +1149,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_rdpFrame<'local>(
             }
         },
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             unsafe { JByteArray::from_raw(std::ptr::null_mut() as jni::sys::jbyteArray) }
         }
     }
@@ -1163,7 +1180,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_rdpSize<'local>(
     match svc.size(&sid) {
         Ok((w, h)) => jstring_from(env, &format!("{{\"w\":{w},\"h\":{h}}}")),
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -1196,7 +1213,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_rdpPointer(
         }
     };
     if let Err(e) = svc.pointer(&sid, button_mask as u8, x as u16, y as u16) {
-        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+        throw_error(env, e.code, &e.message);
     }
 }
 
@@ -1227,7 +1244,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_rdpKey(
         }
     };
     if let Err(e) = svc.key(&sid, keycode, down != 0) {
-        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+        throw_error(env, e.code, &e.message);
     }
 }
 
@@ -1263,7 +1280,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_rdpCut(
         }
     };
     if let Err(e) = svc.unicode_text(&sid, &text) {
-        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+        throw_error(env, e.code, &e.message);
     }
 }
 
@@ -1300,7 +1317,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_rdpClipSet(
         }
     };
     if let Err(e) = svc.clip_set(&sid, &text) {
-        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+        throw_error(env, e.code, &e.message);
     }
 }
 
@@ -1334,7 +1351,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_rdpClipGet<'local>(
         Ok(Some(text)) => jstring_from(env, &text),
         Ok(None) => null_jstring(),
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -1371,7 +1388,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_rdpClose(
         }
     };
     if let Err(e) = svc.close(&rt, &sid) {
-        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+        throw_error(env, e.code, &e.message);
     }
 }
 
@@ -1487,7 +1504,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_tunnelRules<'local>(
             )
         }
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -1568,7 +1585,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_tunnelRuleSave<'local>(
     match repo.save(&mut rule) {
         Ok(id) => jstring_from(env, &id.to_string()),
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -1592,7 +1609,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_tunnelRuleDelete(
     use app_db::repo::WithDb;
     let repo = app_db::repo::tunnel_rules::TunnelRulesRepo::new(rt.db().clone());
     if let Err(e) = repo.delete(rule_id) {
-        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+        throw_error(env, e.code, &e.message);
     }
 }
 
@@ -1661,7 +1678,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_tunnelOpen<'local>(
             &serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()),
         ),
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -1785,7 +1802,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_netPing<'local>(
             )
         }
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -1841,7 +1858,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_netTrace<'local>(
             )
         }
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -1892,7 +1909,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_netMdns<'local>(
             )
         }
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -1945,7 +1962,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_netScan<'local>(
             )
         }
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -1981,7 +1998,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_netDns<'local>(
             )
         }
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -2056,7 +2073,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_netTls<'local>(
             .unwrap_or_else(|_| "{}".into()),
         ),
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -2143,7 +2160,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_monitorPoll<'local>(
             )
         }
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -2191,7 +2208,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_monitorProcesses<'local>(
             .unwrap_or_else(|_| "[]".into()),
         ),
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -2226,7 +2243,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_monitorKill<'local>(
         pid as u32,
         &connection_manager::profile::TimeoutConfig::default(),
     ) {
-        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+        throw_error(env, e.code, &e.message);
     }
 }
 // ---------------------------------------------------------------------------
@@ -2329,7 +2346,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_automationSnippets<'local
             )
         }
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -2404,7 +2421,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_automationSnippetSave<'lo
             }
         },
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -2433,7 +2450,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_automationSnippetDelete(
         }
     };
     if let Err(e) = svc.repo().snippet_delete(&id) {
-        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+        throw_error(env, e.code, &e.message);
     }
 }
 
@@ -2496,7 +2513,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_automationRun<'local>(
                     )
                 }
                 Err(e) => {
-                    throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+                    throw_error(env, e.code, &e.message);
                     null_jstring()
                 }
             }
@@ -2509,7 +2526,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_automationRun<'local>(
             null_jstring()
         }
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -2538,7 +2555,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_automationHistory<'local>
                 .unwrap_or_else(|_| "[]".into()),
         ),
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -2578,7 +2595,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_automationTasks<'local>(
                 .unwrap_or_else(|_| "[]".into()),
         ),
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -2686,7 +2703,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_automationTaskSave<'local
             }
         }
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -2715,7 +2732,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_automationTaskDelete(
         }
     };
     if let Err(e) = svc.repo().task_delete(&id) {
-        throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+        throw_error(env, e.code, &e.message);
     }
 }
 
@@ -2786,7 +2803,7 @@ fn settings_rows<'local>(env: &mut JNIEnv<'local>, query: Option<&str>) -> JStri
                     .collect()
             }
             Err(e) => {
-                throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+                throw_error(env, e.code, &e.message);
                 return null_jstring();
             }
         },
@@ -2860,7 +2877,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_settingsFavoriteToggle<'l
     match ui.favorite_toggle(&id) {
         Ok(on) => u8::from(on),
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             0
         }
     }
@@ -2888,7 +2905,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_settingsFavorites<'local>
             &serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into()),
         ),
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -2917,7 +2934,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_settingsRecent<'local>(
             &serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into()),
         ),
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -2948,7 +2965,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_settingsResetCategory<'lo
     match rt.settings().reset_category(&p) {
         Ok(n) => n as jint,
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             -1
         }
     }
@@ -2974,7 +2991,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_settingsExport<'local>(
             &serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".into()),
         ),
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
             null_jstring()
         }
     }
@@ -3012,7 +3029,90 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_settingsImport<'local>(
     match rt.settings().import(&doc) {
         Ok(n) => n as jint,
         Err(e) => {
-            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            throw_error(env, e.code, &e.message);
+            -1
+        }
+    }
+}
+
+/// `diagnosticsLogs(filterJson, limit): String` — JSON array of rows,
+/// newest-first. `filterJson` is `{"sinceMs":123,"code":"Timeout","profileId":"p"}`;
+/// null/omitted fields are wildcards.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_diagnosticsLogs<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    filter_json: JString,
+    limit: jint,
+) -> JString<'local> {
+    #[derive(serde::Deserialize, Default)]
+    struct Filter {
+        #[serde(default, rename = "sinceMs")]
+        since_ms: Option<i64>,
+        #[serde(default)]
+        code: Option<String>,
+        #[serde(default, rename = "profileId")]
+        profile_id: Option<String>,
+    }
+    let filter: Filter = match env.get_string(&filter_json) {
+        Ok(s) => match serde_json::from_str::<Filter>(&s.to_string_lossy()) {
+            Ok(f) => f,
+            Err(e) => {
+                throw(env, &format!("diagnosticsLogs: bad filter json: {e}"));
+                return null_jstring();
+            }
+        },
+        Err(_) => {
+            throw(env, "diagnosticsLogs: bad filter string");
+            return null_jstring();
+        }
+    };
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let lf = app_db::repo::diagnostics::LogFilter {
+        since_ms: filter.since_ms,
+        code: filter.code,
+        profile_id: filter.profile_id,
+    };
+    match rt.diagnostics().logs(&lf, limit.max(1) as u32) {
+        Ok(rows) => match serde_json::to_string(&rows) {
+            Ok(s) => jstring_from(env, &s),
+            Err(e) => {
+                throw(env, &format!("diagnosticsLogs: encode: {e}"));
+                null_jstring()
+            }
+        },
+        Err(e) => {
+            throw_error(env, e.code, &e.message);
+            null_jstring()
+        }
+    }
+}
+
+/// `diagnosticsClear(): int` — rows deleted.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_diagnosticsClear(
+    env: &mut JNIEnv,
+    _class: JClass,
+) -> jint {
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return -1;
+        }
+    };
+    match rt.diagnostics().clear() {
+        Ok(n) => n as jint,
+        Err(e) => {
+            throw_error(env, e.code, &e.message);
             -1
         }
     }

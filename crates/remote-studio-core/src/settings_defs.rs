@@ -164,5 +164,21 @@ pub fn builtin_defs() -> Vec<SettingDef> {
             keywords: vec!["monitor".into(), "alert".into(), "disk".into()],
             applies: ApplicationPoint::Immediate,
         },
+        SettingDef {
+            id: "logging.level".into(),
+            value_type: ValueType::Enum,
+            default: json!({"t":"enum","v":"warn"}),
+            range: None,
+            enum_variants: Some(vec![
+                "error".into(),
+                "warn".into(),
+                "info".into(),
+                "debug".into(),
+            ]),
+            allowed_scopes: vec![Scope::Global],
+            description: "Diagnostics storage level: minimum error severity persisted".into(),
+            keywords: vec!["log".into(), "diagnostics".into(), "level".into()],
+            applies: ApplicationPoint::Immediate,
+        },
     ]
 }

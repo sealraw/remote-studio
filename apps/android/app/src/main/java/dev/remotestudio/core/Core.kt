@@ -116,6 +116,9 @@ object Core {
     external fun settingsResetCategory(prefix: String): Int
     external fun settingsExport(): String?
     external fun settingsImport(json: String): Int
+    // Diagnostics (P8-02)
+    external fun diagnosticsLogs(filterJson: String?, limit: Int): String?
+    external fun diagnosticsClear(): Int
 
     /** Initializes the core runtime against the app-private data dir. */
     fun init(dataDir: String) {
@@ -521,6 +524,38 @@ object Core {
         val arr = JSONArray(raw)
         return (0 until arr.length()).map { arr.getString(it) }
     }
+
+    /** One persisted diagnostics row (P8-02). */
+    data class DiagnosticRow(
+        val id: Long,
+        val tsMs: Long,
+        val category: String,
+        val code: String,
+        val message: String,
+        val profileId: String?,
+        val sessionId: Long?,
+    )
+
+    /** Persisted error log, newest first. [filterJson] maps LogFilter (nulls = wildcard). */
+    fun diagnosticsLogRows(filterJson: String? = null, limit: Int = 200): List<DiagnosticRow> {
+        val raw = diagnosticsLogs(filterJson, limit) ?: return emptyList()
+        val arr = JSONArray(raw)
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            DiagnosticRow(
+                id = o.getLong("id"),
+                tsMs = o.getLong("ts_ms"),
+                category = o.getString("category"),
+                code = o.getString("code"),
+                message = o.getString("message"),
+                profileId = if (o.isNull("profile_id")) null else o.getString("profile_id"),
+                sessionId = if (o.isNull("session_id")) null else o.getLong("session_id"),
+            )
+        }
+    }
+
+    /** Deletes all diagnostics rows; returns count removed. */
+    fun diagnosticsClearCount(): Int = diagnosticsClear()
 
     private fun JSONObject.strList(key: String): List<String> {
         val a = optJSONArray(key) ?: return emptyList()

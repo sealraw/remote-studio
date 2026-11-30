@@ -1,5 +1,14 @@
 # CHANGELOG — Remote Studio
 
+## 2026-11-30 — Phase 8 P8-02: Diagnostics subsystem (persisted error log + logging.level filter + Errors viewer)
+- `app-events`: `ErrorEvent::Raised { code, message, profile_id, session_id }` (serde `kind/data`) + `Event::Error` + `Category::Error` (cap 512) + JSON round-trip test.
+- Migration `0007_diagnostics.sql`: `diagnostic_events` (ts_ms, category, code, message, profile_id, session_id) + ts-DESC and code indexes. `DiagnosticsRepo` (positional `?N` params): `insert`, `logs(filter, limit)` newest-first (filter: sinceMs/code/profileId), `trim_to`, `clear`, `count`.
+- `DiagnosticsService` (remote-studio-core, D-047): dedicated OS thread + current-thread tokio runtime subscribing `Category::Error`; `spawn` handshakes so publishes after init are guaranteed observed; every insert trims to cap 2 000; severity keyed on the wire tag (info-class `InvalidInput/AlreadyExists/ProfileInvalid/PermissionDenied` = 1, warn-class `NotFound/Timeout/Cancelled/SessionLimit/ResourceLimit` = 2, everything else = 3) compared against the `logging.level` Global enum setting (default `warn`).
+- Runtime wiring: one `DiagnosticsService` per runtime, `rt.diagnostics()` getter.
+- Bridge: new `throw_error` helper used by ALL 47 tagged JNI error paths (throws + publishes `Event::Error` when the runtime exists; pre-init failures throw only). JNI (2 new exports): `diagnosticsLogs(filterJson, limit)` → JSON array, `diagnosticsClear()` → deleted count. Compile-verified on host; nm verification in the CI APK build.
+- Kotlin: `Core.DiagnosticRow` parser + `diagnosticsLogRows`/`diagnosticsClearCount` wrappers; `ErrorLogSection` in DiagnosticsScreen (code filter chips, newest-first rows, tap → detail dialog with timestamp/profile/session, clear-with-confirm). Brace-balance verified locally.
+- Tests: app-events 8 → 9, app-db 21 → 25 (repo filter/trim/clear/limit), core diagnostics 4 (capture matrix at warn/info/error, cap trim, clear, spawn-subscriber persists published error).
+
 ## 2026-11-30 — Phase 8 P8-01: Settings Center (search, favorites, recent, reset, export/import)
 - New `SettingsEngine` APIs: `search(query)` ranked id-prefix > id-substring > keyword > description (registry order on ties), `reset_category(prefix)` (Global rows under `cat.*` only; server rows untouched; emits `SettingsEvent::Reset`; unknown category → `NotFound`), `export()` (`{format:1, globals, servers}`, SecretRef-typed settings excluded entirely), `import(doc)` (validate-all-then-apply: unknown id / mis-typed value / SecretRef entry / missing profile aborts with ZERO rows applied; server rows require an existing profile).
 - `SettingsEngine::defs()` for the UI view layer.

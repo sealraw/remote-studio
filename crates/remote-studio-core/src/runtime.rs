@@ -25,6 +25,7 @@ pub struct Runtime {
     vnc_service: Arc<crate::vnc::VncService>,
     rdp_service: Arc<crate::rdp::RdpService>,
     monitor: Arc<crate::monitor::MonitorService>,
+    diagnostics: Arc<crate::diagnostics::DiagnosticsService>,
 }
 
 impl Runtime {
@@ -82,6 +83,13 @@ impl Runtime {
         let monitor = Arc::new(
             crate::monitor::MonitorService::new(db.clone(), vault.clone()).with_bus(bus.clone()),
         );
+        // Diagnostics (P8-02): persistent `Category::Error` subscriber writing
+        // a bounded, level-filtered log to app-db. `spawn` handshakes so the
+        // subscriber is live before init returns.
+        let diagnostics = Arc::new(
+            crate::diagnostics::DiagnosticsService::new(db.clone()).with_settings(settings.clone()),
+        );
+        diagnostics.spawn(bus.clone());
         Ok(Self {
             db,
             bus,
@@ -93,7 +101,12 @@ impl Runtime {
             vnc_service,
             rdp_service,
             monitor,
+            diagnostics,
         })
+    }
+    /// Diagnostics service (P8-02): bounded persisted error log.
+    pub fn diagnostics(&self) -> Arc<crate::diagnostics::DiagnosticsService> {
+        self.diagnostics.clone()
     }
     /// Monitor service (P7-01): snapshot polling with provenance. The same
     /// instance is returned every call — its parked handles must survive

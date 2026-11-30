@@ -176,7 +176,7 @@ pub enum MonitorEvent {
 pub enum ErrorEvent {
     /// An `AppError` crossed a wired boundary (bridge export / service call).
     Raised {
-        /// Stable machine-readable error code tag (e.g. `connect_failed`).
+        /// Stable machine-readable error code TAG (e.g. `ConnectFailed`) — `bridge::error_code_tag` output.
         code: String,
         /// Human-readable message (safe to display; never contains secrets).
         message: String,
@@ -197,6 +197,8 @@ pub enum Event {
     Transfer(TransferEvent),
     /// Monitoring alert lifecycle (P7-05 hysteresis evaluator).
     Monitor(MonitorEvent),
+    /// Raised application errors (P8-02 diagnostics persist these).
+    Error(ErrorEvent),
     Vault(VaultEvent),
     /// Explicit notification that a receiver missed events.
     Lagged {
@@ -217,6 +219,7 @@ impl Event {
             Event::Vault(_) => Category::Vault,
             Event::Transfer(_) => Category::Transfer,
             Event::Monitor(_) => Category::Monitor,
+            Event::Error(_) => Category::Error,
             Event::Lagged { .. } => Category::Diagnostics,
         }
     }
@@ -260,5 +263,21 @@ mod tests {
         assert!(json.contains("\"kind\":\"AlertOpened\""), "json: {json}");
         let back: Event = serde_json::from_str(&json).unwrap();
         assert_eq!(back, open);
+    }
+
+    #[test]
+    fn error_event_json_round_trips_and_maps_category() {
+        let e = Event::Error(ErrorEvent::Raised {
+            code: "ConnectFailed".into(),
+            message: "dial refused".into(),
+            profile_id: Some("p1".into()),
+            session_id: None,
+        });
+        assert_eq!(e.category(), Category::Error);
+        let json = serde_json::to_string(&e).unwrap();
+        assert!(json.contains("\"type\":\"Error\""), "json: {json}");
+        assert!(json.contains("\"kind\":\"Raised\""), "json: {json}");
+        let back: Event = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, e);
     }
 }
