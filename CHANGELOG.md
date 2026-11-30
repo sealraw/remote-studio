@@ -1,5 +1,11 @@
 # CHANGELOG — Remote Studio
 
+## 2026-11-30 — Phase 8 P8-03: serial console D-038 re-probe (bionic gate verified; feature stays deferred — no hardware)
+- NDK r27 (`/home/agentuser/android-sdk/ndk/27.2.12479018`) WAS present in the dev VM — the Phase 7 "no NDK" probe claim is corrected.
+- D-038 pinned chain `posix_openpt(O_RDWR|O_NOCTTY)` → `grantpt` → `unlockpt` → `ptsname_r` → `tcgetattr`/`cfsetspeed(B115200)`/`tcsetattr`: cross-compiles and links against bionic with `-Wl,--fatal-warnings` (API 26 probe, exit 0); all 7 symbols `T`-exported by bionic `libc.so` at API 24, 26, 30 and 33 (`llvm-nm -D` per API sysroot).
+- `remote-studio-core` aarch64-linux-android `cargo check` and `--release` build both exit 0 (linker + `CC_aarch64_linux_android` env); `libremote_studio_core.so` exports **78 `Java_dev_remotestudio_core_Core_*` symbols, an exact set-match against the 78 `external fun`s in `Core.kt`**.
+- Real blocker unchanged: no `/dev/ttyUSB*`/`/dev/ttyACM*`, `lsusb` shows root hubs only, `/dev/ttyS0` is `root:dialout 660` (EACCES for app user), no physical Android device → no end-to-end serial path is testable in this environment.
+
 ## 2026-11-30 — Phase 8 P8-02: Diagnostics subsystem (persisted error log + logging.level filter + Errors viewer)
 - `app-events`: `ErrorEvent::Raised { code, message, profile_id, session_id }` (serde `kind/data`) + `Event::Error` + `Category::Error` (cap 512) + JSON round-trip test.
 - Migration `0007_diagnostics.sql`: `diagnostic_events` (ts_ms, category, code, message, profile_id, session_id) + ts-DESC and code indexes. `DiagnosticsRepo` (positional `?N` params): `insert`, `logs(filter, limit)` newest-first (filter: sinceMs/code/profileId), `trim_to`, `clear`, `count`.

@@ -2817,7 +2817,7 @@ fn settings_rows<'local>(env: &mut JNIEnv<'local>, query: Option<&str>) -> JStri
 /// One settings row for the UI (see `settingsAll` contract).
 fn settings_row(
     engine: &settings_engine::SettingsEngine,
-    ui: &app_db::repo::settings_ui::SettingsUiRepo,
+    _ui: &app_db::repo::settings_ui::SettingsUiRepo,
     def: &settings_engine::SettingDef,
     favorites: &[String],
     recent: &[(String, i64)],
