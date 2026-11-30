@@ -2763,7 +2763,8 @@ fn settings_rows<'local>(env: &mut JNIEnv<'local>, query: Option<&str>) -> JStri
             return null_jstring();
         }
     };
-    let ui = app_db::repo::settings_ui::SettingsUiRepo::new(rt.db().clone());
+    let ui =
+        <app_db::repo::settings_ui::SettingsUiRepo as app_db::repo::WithDb>::new(rt.db().clone());
     let favorites = ui.favorites().unwrap_or_default();
     let recent = ui.recent(50).unwrap_or_default();
     let engine = rt.settings();
@@ -2854,9 +2855,10 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_settingsFavoriteToggle<'l
             return 0;
         }
     };
-    let ui = app_db::repo::settings_ui::SettingsUiRepo::new(rt.db().clone());
+    let ui =
+        <app_db::repo::settings_ui::SettingsUiRepo as app_db::repo::WithDb>::new(rt.db().clone());
     match ui.favorite_toggle(&id) {
-        Ok(on) => i8::from(on),
+        Ok(on) => u8::from(on),
         Err(e) => {
             throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
             0
@@ -2878,7 +2880,8 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_settingsFavorites<'local>
             return null_jstring();
         }
     };
-    let ui = app_db::repo::settings_ui::SettingsUiRepo::new(rt.db().clone());
+    let ui =
+        <app_db::repo::settings_ui::SettingsUiRepo as app_db::repo::WithDb>::new(rt.db().clone());
     match ui.favorites() {
         Ok(ids) => jstring_from(
             env,
@@ -2906,7 +2909,8 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_settingsRecent<'local>(
             return null_jstring();
         }
     };
-    let ui = app_db::repo::settings_ui::SettingsUiRepo::new(rt.db().clone());
+    let ui =
+        <app_db::repo::settings_ui::SettingsUiRepo as app_db::repo::WithDb>::new(rt.db().clone());
     match ui.recent(limit.max(0) as u32) {
         Ok(ids) => jstring_from(
             env,
