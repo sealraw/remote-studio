@@ -1,6 +1,17 @@
 //! Real sshd test fixture (D-011, D-016): spawns OpenSSH `sshd` as a
 //! standalone process on 127.0.0.1 with a dedicated host key, tempdir-stored
 //! authorized_keys and pid file, and an OS-assigned port. No mocks.
+//!
+//! Environment reconciliation (P8-00): the fixture owns two pieces of host
+//! state that previous runs/other suites mutate — the dedicated test user and
+//! the sshd privilege-separation directory. Concurrent spawns race on the
+//! shared user (each checks `id` before any `useradd` finishes), and a
+//! recreated account can inherit a home owned by a STALE uid (`useradd -m`
+//! skips an existing directory) — sshd then silently chdirs every session to
+//! `/`, SFTP `canonicalize(".")` returns `/`, and path-rooted operations
+//! (`mkdir //x`) fail with PermissionDenied. Setup is therefore serialized,
+//! the home is reconciled to the account's CURRENT uid, and a real chdir
+//! probe must pass before the server is declared ready.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -61,7 +72,19 @@ impl SshdFixture {
 
         // Password: random per run (never committed).
         let password = format!("rs-{}", std::process::id());
+        // sshd exits silently when the privilege-separation directory is
+        // absent (tmpfs /run is wiped on reboot; on CI images the package's
+        // tmpfiles.d entry may not have run). Provision it unconditionally.
+        run(&PathBuf::from("sudo"), &["-n", "mkdir", "-p", "-m", "0755", "/run/sshd"])?;
+
+        // Password: random per run (never committed). User + home setup is
+        // serialized process-wide: concurrent spawns each checked `id` and
+        // saw no user on the CI runner, so three useradds raced.
+        static USER_SETUP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = USER_SETUP.lock().unwrap_or_else(|p| p.into_inner());
         reset_test_user(&password)?;
+        reconcile_test_home()?;
+        assert_test_user_chdir()?;
 
         let port = free_port()?;
         let port_s = port.to_string();
@@ -196,6 +219,76 @@ fn reset_test_user(password: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("chpasswd failed: {status}"))
+    }
+}
+
+/// Brings /home/rstest in line with the account's CURRENT uid: when the
+/// directory is missing or owned by a uid the account no longer has (the
+/// concurrent-first-creation race that failed CI), it is wiped and recreated
+/// with correct ownership. `useradd -m` never fixes an existing directory.
+fn reconcile_test_home() -> Result<(), String> {
+    fn id_of(flag: &str) -> Result<String, String> {
+        let out = Command::new("id")
+            .arg(flag)
+            .arg("rstest")
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(format!("id {flag} rstest failed: {}", out.status));
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if s.is_empty() {
+            return Err(format!("id {flag} rstest returned empty"));
+        }
+        Ok(s)
+    }
+    let uid = id_of("-u")?;
+    let gid = id_of("-g")?;
+
+    let owned = Command::new("stat")
+        .args(["-c", "%u", "/home/rstest"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == uid)
+        .unwrap_or(false);
+    if !owned {
+        run(&PathBuf::from("sudo"), &["-n", "rm", "-rf", "/home/rstest"])?;
+        run(&PathBuf::from("sudo"), &["-n", "mkdir", "-p", "-m", "0750", "/home/rstest"])?;
+    }
+    run(&PathBuf::from("sudo"), &["-n", "chmod", "0750", "/home/rstest"])?;
+    run(
+        &PathBuf::from("sudo"),
+        &["-n", "chown", &format!("{uid}:{gid}"), "/home/rstest"],
+    )
+}
+
+/// Fails loudly unless the test user can actually chdir into its home — the
+/// precondition for sshd's per-session chdir; without it SFTP
+/// `canonicalize(".")` resolves to `/` and path-rooted operations break with
+/// an unrelated PermissionDenied far from the cause.
+fn assert_test_user_chdir() -> Result<(), String> {
+    let out = Command::new("sudo")
+        .args([
+            "-n",
+            "-u",
+            "rstest",
+            "--",
+            "/bin/sh",
+            "-c",
+            "cd /home/rstest && pwd",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let ok =
+        out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "/home/rstest";
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "test user cannot chdir to /home/rstest (ownership/mode mismatch): {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ))
     }
 }
 

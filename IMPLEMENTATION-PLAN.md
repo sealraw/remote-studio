@@ -167,5 +167,52 @@ Further phase breakdowns are authored at each phase entry (kept out of this file
 - P7-05 alert thresholds + notifications: monitoring-spec hysteresis = two consecutive breaches — `MonitorService::evaluate_alerts(profile_id, snapshot)` compares against `monitoring.alert.cpu_pct` (Int[1..100] default 90, Global+Server), `monitoring.alert.mem_pct` (default 90), `monitoring.alert.disk_pct` (default 95, worst disk row); breach state per profile+metric in-memory; `MonitorEvent { profile_id, metric, value_pct, threshold_pct }` published to app-events `Category::Monitor` (add `Event::Monitor` + `category()` arm) only on the SECOND consecutive breach (open) and cleared when below threshold twice (close) — no flapping, no repeated notifications; Kotlin: MainActivity gains the missing pull `eventPump` loop (coroutine, 250 ms, JSON events) → on `MonitorEvent` posts a real Android notification (channel `monitoring`, POST_NOTIFICATIONS runtime permission request, minSdk 26 NotificationChannel API); manifest `<uses-permission android.permission.POST_NOTIFICATIONS/>`.
   - Acceptance: engine tests — first breach no event, second consecutive breach → event published once, drop below twice → cleared event, alternating high/low → no repeated open/close pairs; None metric → no evaluation crash; gates green; assembleDebug; nm shows `Core_monitor*`/`Core_automation*`/`Core_eventPump` per ABI; commit `feat(p7-05)`; phase close-out per control-file discipline + D-038 serial-console final status recorded in DECISIONS.
 
+
+## Phase 8 — Advanced Settings (settings-architecture.md UX contract; diagnostics subsystem; serial gate)
+
+- P8-00 CI environment: `file-manager` sshd_files suite green on the GitHub runner (KNOWN ISSUE from run 46354317320 — the 4 file-manager tests fail with SFTP PermissionDenied, locally green).
+  - Facts from the CI log: `mkdir //rs-fm-ops: Permission denied`
+    (double slash ⇒ `canonicalize(".")` returned `/` ⇒ sshd per-session
+    chdir to the user home failed); three `useradd: warning: the home
+    directory /home/rstest already exists` lines ⇒ the user was created
+    fresh on the runner (all three parallel spawns lost the `id` check)
+    while every other sshd suite (19-test sshd_integration etc.) passed —
+    only the suite that derives paths from `canonicalize(".")` broke.
+    Note: the "green" run 46356280709 had the SAME failures — the
+    "Rust tests" step uses continue-on-error, masking them; fixed by
+    removing that flag in the same change.
+  - Root cause (proven by local reproduction of the exact CI failure): the
+    failing suite ran with `/home/rstest` owned by a uid the account no
+    longer had (concurrent first-creation: parallel fixture spawns each
+    check `id rstest` before any `useradd -m` completes, so several run;
+    `useradd -m` skips an existing home, leaving it owned by the FIRST uid)
+    ⇒ sshd's per-session chdir to the home failed ⇒ sftp-server served cwd
+    `/` ⇒ `canonicalize(".")` = `/` ⇒ `mkdir //rs-fm-ops` PermissionDenied
+    ×4. Also fixed: sshd exits silently when `/run/sshd` (privilege-
+    separation dir, tmpfs) is missing — the fixture now provisions it.
+  - Fixture fix (crates/ssh-engine/src/sshd_fixture.rs): /run/sshd
+    provisioned unconditionally; user setup serialized process-wide
+    (USER_SETUP mutex); `reconcile_test_home()` re-creates /home/rstest when
+    its uid ≠ account uid; `assert_test_user_chdir()` verifies the real
+    chdir precondition before sshd starts (fail loudly at the cause, not
+    downstream). Test semantics unchanged — the 4 tests still prove what
+    they proved.
+  - Verified locally: exact CI failure reproduced (stale-uid home + missing
+    /run/sshd → same 4 failures, `/home/rstest` uid 1003 vs account 1004),
+    then the fixture healed both and the suite went green; ssh-engine +
+    file-manager suites green (0 failed). Local run: exit 0, 4/4 pass.
+- P8-01 Settings Center (UX contract docs/03-settings/settings-architecture.md): full settings UI over the bridge — searchable index over ids/descriptions/keywords, favorites, recently-changed, reset single/category/all, per-setting description with scope chips + "effective value supplied by scope X" display, import/export, unsupported features visibly disabled with explanation.
+  - Engine (settings-engine + core): `search(query)` over id/description/keywords; `reset_category(prefix)` (global scope, all ids under `prefix.*`); export = JSON of every explicitly-set value (global + per-profile rows) EXCLUDING SecretRef-typed settings entirely (no plaintext secrets, ever); import validates every entry against the registry (unknown id or type/range violation → typed error naming the first offender) and applies transactionally.
+  - Persistence (app-db, migration `0006_settings_ui.sql`): `settings_favorites(id TEXT PK)` + `settings_recent_changes(id TEXT PK, ts_ms INTEGER)` (UI state via repo, per repo convention — all SQL in app-db).
+  - JNI: `settingsAll` (batched effective view), `settingsSearch`, `settingsFavoriteToggle`, `settingsFavorites`, `settingsRecent`, `settingsResetCategory`, `settingsExport`, `settingsImport` (existing settingsGet/Set stay).
+  - Kotlin: `SettingsScreen` — category groups, search bar, favorite star, recently-changed section, reset category/all with confirmation, per-def description + application-point badge (Immediate/NewConnection/…), honest disabled state for server-scope rows without a connected profile.
+  - Acceptance: engine tests (search ranking incl. keyword hits, favorite toggle round-trip, recent-changes ordering, export excludes SecretRef and round-trips through import, import rejects unknown/mis-typed id, reset_category restores defaults); JNI exports nm-verified per ABI; gates green; commit `feat(p8-01)`.
+- P8-02 Diagnostics subsystem: typed `ErrorEvent` on the existing `Category::Error` (512-cap) — `Event::Error(ErrorEvent { code, message, profile_id, session_id })` — published at the centralized error-conversion point(s) (bridge error wrappers + service boundaries; never inside retry loops), `DiagnosticsService` in remote-studio-core: persistent subscriber over the Runtime bus writing a bounded, capped log to app-db (migration `0007_diagnostics.sql`: `diagnostic_events(id INTEGER PK, ts_ms INTEGER, category TEXT, code TEXT, message TEXT, profile_id TEXT, session_id INTEGER)`), query API `logs(since_ms, category, code, cap)` + `clear()`, honoring a real `logging.level` setting (Enum error|warn|info|debug|trace, global) as the storage filter (the hook the catalog demands).
+  - JNI: `diagnosticsLogs`, `diagnosticsClear`. Kotlin: `DiagnosticsScreen` (filter chips by category/code, newest-first list, detail view, clear button).
+  - Acceptance: engine tests (every published AppError crossing the wired boundaries is captured incl. profile/session correlation, bounded storage caps and drops oldest, level filter excludes below-threshold entries, clear empties); one real error path (connect to a refused port) surfaces in `diagnosticsLogs` through the service; gates green; commit `feat(p8-02)`.
+- P8-03 Serial console D-038 re-evaluation: re-probe the aarch64-linux-android dependency gate (D-038 pinned chain `posix_openpt(O_RDWR|O_NOCTTY)` → `grantpt` → `unlockpt` → `ptsname_r` (extern "C" decl) → `tcgetattr`/`cfsetspeed(B115200)`/`tcsetattr`) against the current NDK/toolchain, and probe USB-serial enumeration (`/dev/ttyUSB*`, `/dev/ttyACM*`) + Android USB permission prerequisites.
+  - If the chain still links on aarch64-android AND an end-to-end device path can be exercised: implement `serial-engine` minimally (open/config/read/write/close; honest PermissionDenied without a device; pty-backed fixture on host for the protocol layer — a real peer, not a mock).
+  - If the gate fails on aarch64-android or no device path is testable end-to-end: record the honest gap as a DECISIONS amendment (D-038 status stays DEFERRED with fresh probe evidence) and skip the feature. No partial shipping, no pty-emulating "serial" feature.
+  - Acceptance: either (a) cross-compile probe exit 0 + engine tests green with the fixture AND the honest missing-device path asserted, or (b) DECISIONS amendment with fresh probe evidence; gates green either way; commit `feat(p8-03)` or `chore(p8-03)`.
 ## Commit discipline
 Every DONE task group = git commit with conventional message; control files updated in the same commit.

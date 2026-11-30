@@ -29,5 +29,4 @@ jobs:
           name: remote-studio-debug
           path: apps/android/app/build/outputs/apk/debug/app-debug.apk
       - name: Rust tests
-        continue-on-error: true
         run: cargo test --workspace --quiet -- --test-threads=4
