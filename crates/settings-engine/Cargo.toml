@@ -9,6 +9,7 @@ description = "Settings registry, validation, precedence, and application for Re
 app-errors.workspace = true
 app-events.workspace = true
 app-db.workspace = true
+connection-manager.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

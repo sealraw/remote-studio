@@ -118,6 +118,10 @@ pub struct SshEngine {
     db: Db,
     vault: Arc<Vault>,
     sessions: Mutex<HashMap<String, Handle<SshHandler>>>,
+    /// M28: caller-supplied timeout overrides resolved before each dial
+    /// (session defaults). `None` = profile values are authoritative.
+    timeout_overrides:
+        std::sync::Mutex<HashMap<String, connection_manager::profile::TimeoutConfig>>,
 }
 
 impl SshEngine {
@@ -127,7 +131,22 @@ impl SshEngine {
             db,
             vault,
             sessions: Mutex::new(HashMap::new()),
+            timeout_overrides: std::sync::Mutex::new(HashMap::new()),
         }
+    }
+
+    /// M28: installs the timeout overrides the next dial of `profile_id`
+    /// must use (session defaults resolved by the caller over the profile).
+    /// One-shot: `run_attempt` consumes and clears the entry.
+    pub fn arm_timeout_override(
+        &self,
+        profile_id: &str,
+        timeouts: connection_manager::profile::TimeoutConfig,
+    ) {
+        self.timeout_overrides
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(profile_id.to_string(), timeouts);
     }
 
     /// Takes the parked handle for `session_id` (P2-03 terminal handoff).
@@ -212,7 +231,21 @@ impl SshEngine {
                 )
             })?;
 
-        let handle = Self::dial_for_profile(&profile, self.db.clone(), self.vault.clone()).await?;
+        // M28: consume a caller-armed override (session defaults) before
+        // falling back to the profile's own timeouts.
+        let timeouts = self
+            .timeout_overrides
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(profile_id)
+            .unwrap_or_else(|| profile.timeouts.clone());
+        let handle = Self::dial_for_profile_with_timeouts(
+            &profile,
+            self.db.clone(),
+            self.vault.clone(),
+            &timeouts,
+        )
+        .await?;
         let session_id = connection_manager::registry::new_session_id();
         Ok((session_id, handle))
     }
@@ -224,7 +257,18 @@ impl SshEngine {
         db: app_db::Db,
         vault: Arc<Vault>,
     ) -> AppResult<Handle<SshHandler>> {
-        Self::dial_for_profile_with_queue(profile, db, vault, None).await
+        Self::dial_for_profile_with_timeouts(profile, db, vault, &profile.timeouts).await
+    }
+
+    /// `dial_for_profile` with caller-resolved timeouts (M28 session
+    /// defaults: settings override profile fields before dialing).
+    pub async fn dial_for_profile_with_timeouts(
+        profile: &ConnectionProfile,
+        db: app_db::Db,
+        vault: Arc<Vault>,
+        timeouts: &connection_manager::profile::TimeoutConfig,
+    ) -> AppResult<Handle<SshHandler>> {
+        Self::dial_inner(profile, db, vault, None, timeouts).await
     }
 
     /// `dial_for_profile` variant that arms the `forwarded-tcpip` queue
@@ -237,6 +281,18 @@ impl SshEngine {
         forward_queue: Option<
             tokio::sync::mpsc::UnboundedSender<russh::Channel<russh::client::Msg>>,
         >,
+    ) -> AppResult<Handle<SshHandler>> {
+        Self::dial_inner(profile, db, vault, forward_queue, &profile.timeouts).await
+    }
+
+    async fn dial_inner(
+        profile: &ConnectionProfile,
+        db: app_db::Db,
+        vault: Arc<Vault>,
+        forward_queue: Option<
+            tokio::sync::mpsc::UnboundedSender<russh::Channel<russh::client::Msg>>,
+        >,
+        timeouts: &connection_manager::profile::TimeoutConfig,
     ) -> AppResult<Handle<SshHandler>> {
         if profile.protocol != connection_manager::profile::ProtocolType::Ssh {
             return Err(AppError::new(
@@ -264,8 +320,8 @@ impl SshEngine {
             forwarded: forward_queue,
         };
 
-        let config = Self::client_config(&profile.timeouts);
-        let connect_timeout = Duration::from_millis(profile.timeouts.connect_ms as u64);
+        let config = Self::client_config(timeouts);
+        let connect_timeout = Duration::from_millis(timeouts.connect_ms as u64);
 
         let mut handle =
             tokio::time::timeout(connect_timeout, client::connect(config, addr, handler))
@@ -279,7 +335,23 @@ impl SshEngine {
                 .map_err(|e| e.0)?;
 
         // Auth (profile username + auth config → vault secrets / agent).
-        authenticate(&mut handle, profile, &vault).await?;
+        // M28: an explicit `connections.handshake_timeout_ms` budgets the
+        // auth phase separately; without it auth rides on no extra deadline
+        // (the TCP connect deadline above already bounded the handshake).
+        match timeouts.handshake_ms {
+            Some(ms) => tokio::time::timeout(
+                Duration::from_millis(ms),
+                authenticate(&mut handle, profile, &vault),
+            )
+            .await
+            .map_err(|_| {
+                AppError::new(
+                    ErrorCode::Timeout,
+                    format!("auth to {host}:{port} timed out"),
+                )
+            })??,
+            None => authenticate(&mut handle, profile, &vault).await?,
+        }
 
         Ok(handle)
     }

@@ -165,6 +165,9 @@ pub struct MonitorService {
     bus: Option<app_events::EventBus>,
     /// P7-05: hysteresis FSM keyed `profile|metric`.
     alert_phases: std::sync::Mutex<HashMap<String, AlertPhase>>,
+    /// M28: settings engine for session defaults over `TimeoutConfig`
+    /// (None = tests without settings; profile values stay authoritative).
+    settings: Option<settings_engine::SettingsEngine>,
 }
 
 impl MonitorService {
@@ -182,6 +185,13 @@ impl MonitorService {
     /// wiring passes the shared bus; tests may attach their own.
     pub fn with_bus(mut self, bus: app_events::EventBus) -> Self {
         self.bus = Some(bus);
+        self
+    }
+
+    /// M28: attaches the settings engine for session defaults. Runtime
+    /// wiring passes the shared engine; tests without settings pass none.
+    pub fn with_settings(mut self, settings: settings_engine::SettingsEngine) -> Self {
+        self.settings = Some(settings);
         self
     }
 
@@ -211,6 +221,7 @@ impl MonitorService {
             rt,
             bus,
             alert_phases: std::sync::Mutex::new(HashMap::new()),
+            settings: None,
         }
     }
 
@@ -465,6 +476,26 @@ impl MonitorService {
     }
 
     async fn dial(&self, profile: &ConnectionProfile) -> AppResult<Handle<SshHandler>> {
-        ssh_engine::SshEngine::dial_for_profile(profile, self.db.clone(), self.vault.clone()).await
+        // M28 session defaults: settings override only fields with a stored
+        // row; handshake budget rides on the profile when unset.
+        let timeouts = match &self.settings {
+            Some(s) => settings_engine::session_defaults::effective_timeouts(
+                s,
+                Some(&profile.id),
+                Some("ssh"),
+                &profile.timeouts,
+            )?,
+            None => settings_engine::session_defaults::EffectiveTimeouts {
+                timeouts: profile.timeouts.clone(),
+                handshake_ms: None,
+            },
+        };
+        ssh_engine::SshEngine::dial_for_profile_with_timeouts(
+            profile,
+            self.db.clone(),
+            self.vault.clone(),
+            &timeouts.timeouts,
+        )
+        .await
     }
 }

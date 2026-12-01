@@ -71,14 +71,16 @@ fn terminal_service_connects_renders_and_echoes() {
 
     let svc = TerminalService::new(rt.ssh_engine().clone());
     // Explicit-confirm TOFU (P2-05): first connect pends on the host key.
-    let pending = svc.connect(&pid, rt.manager());
+    let pending = svc.connect(&pid, rt.manager(), &rt);
     assert!(
         matches!(&pending, Err(e) if e.code == app_errors::ErrorCode::HostKeyRejected),
         "first connect must pend on the host key, got {pending:?}"
     );
     // User accepts the fingerprint, then reconnects (the real accept flow).
     confirm_fixture_host(&rt);
-    let sid = svc.connect(&pid, rt.manager()).expect("terminal connect");
+    let sid = svc
+        .connect(&pid, rt.manager(), &rt)
+        .expect("terminal connect");
     assert!(!sid.is_empty());
 
     // Real shell banner/prompt arrives through the PTY within ~5s.
@@ -122,7 +124,9 @@ fn terminal_service_unknown_profile_fails_honestly() {
     let dir = tempfile::tempdir().unwrap();
     let rt = runtime_for(dir.path());
     let svc = TerminalService::new(rt.ssh_engine().clone());
-    let err = svc.connect("no-such-profile", rt.manager()).unwrap_err();
+    let err = svc
+        .connect("no-such-profile", rt.manager(), &rt)
+        .unwrap_err();
     assert_eq!(err.code, app_errors::ErrorCode::NotFound);
 }
 
@@ -141,10 +145,10 @@ fn terminal_service_bad_input_fails_after_close() {
     );
     let svc = TerminalService::new(rt.ssh_engine().clone());
     // TOFU pends on first sight; confirm, then reconnect to get a session.
-    let pending = svc.connect(&pid, rt.manager());
+    let pending = svc.connect(&pid, rt.manager(), &rt);
     assert!(pending.is_err(), "first connect must pend on the host key");
     confirm_fixture_host(&rt);
-    let sid = svc.connect(&pid, rt.manager()).unwrap();
+    let sid = svc.connect(&pid, rt.manager(), &rt).unwrap();
     svc.close(&sid).unwrap();
     svc.remove(&sid);
     let err = svc.input(&sid, b"x".to_vec()).unwrap_err();

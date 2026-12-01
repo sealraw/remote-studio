@@ -196,6 +196,10 @@ pub struct TimeoutConfig {
     pub write_ms: u32,
     /// Keepalive interval seconds (0 = off).
     pub keepalive_interval_s: u32,
+    /// Auth/handshake budget in ms (session defaults only; `None` = dial
+    /// falls back to `connect_ms` — profiles never persist this field).
+    #[serde(default)]
+    pub handshake_ms: Option<u64>,
 }
 
 impl Default for TimeoutConfig {
@@ -205,6 +209,7 @@ impl Default for TimeoutConfig {
             read_ms: 0,
             write_ms: 0,
             keepalive_interval_s: 30,
+            handshake_ms: None,
         }
     }
 }

@@ -433,6 +433,7 @@ async fn keepalive_keeps_idle_session_alive() {
         read_ms: 0,
         write_ms: 0,
         keepalive_interval_s: 1,
+        handshake_ms: None,
     };
     let profile = ConnectionProfile::new(
         "p-keep".into(),

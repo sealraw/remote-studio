@@ -200,6 +200,19 @@ impl SettingsRepo {
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| db_err("settings.list_server collect", e))
     }
+
+    /// Protocol override maps: all rows as (protocol_tag, json_map).
+    pub fn list_protocol_maps(&self) -> AppResult<Vec<(String, String)>> {
+        let conn = self.conn();
+        let rows: AppResult<Vec<(String, String)>> = conn
+            .prepare("SELECT protocol, settings_json FROM protocol_profiles ORDER BY protocol")
+            .map_err(|e| db_err("settings.list_protocol_maps prepare", e))?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| db_err("settings.list_protocol_maps query", e))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| db_err("settings.list_protocol_maps collect", e));
+        rows
+    }
     /// Whether a profile row exists (import validation for server rows).
     pub fn profile_exists(&self, profile_id: &str) -> AppResult<bool> {
         let conn = self.conn();

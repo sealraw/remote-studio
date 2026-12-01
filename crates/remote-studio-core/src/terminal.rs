@@ -5,7 +5,6 @@
 //! that died report it; nothing fakes a live terminal.
 
 use app_errors::{AppError, AppResult, ErrorCode};
-use connection_manager::profile::TimeoutConfig;
 use connection_manager::ConnectionManager;
 use ssh_engine::SshEngine;
 use ssh_terminal::{TerminalCommand, TerminalEvent, TerminalSession};
@@ -67,16 +66,40 @@ impl TerminalService {
 
     /// Connects `profile_id` (real manager lifecycle), claims the parked
     /// SSH handle, opens a PTY session. Returns the terminal session id.
-    pub fn connect(&self, profile_id: &str, manager: &ConnectionManager) -> AppResult<String> {
+    ///
+    /// Session defaults (settings `connections.*`) override the profile's
+    /// `TimeoutConfig` only where an explicit value is stored.
+    pub fn connect(
+        &self,
+        profile_id: &str,
+        manager: &ConnectionManager,
+        rt: &crate::runtime::Runtime,
+    ) -> AppResult<String> {
         self.handle()
-            .block_on(self.connect_async(profile_id, manager))
+            .block_on(self.connect_async(profile_id, manager, rt))
     }
 
     async fn connect_async(
         &self,
         profile_id: &str,
         manager: &ConnectionManager,
+        rt: &crate::runtime::Runtime,
     ) -> AppResult<String> {
+        // M28: resolve session defaults over the profile's own timeouts,
+        // arm the engine so the dial uses them, then open the PTY with the
+        // same resolved value.
+        let profile = rt
+            .profiles()
+            .get(profile_id)?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound, format!("profile {profile_id}")))?;
+        let eff = settings_engine::session_defaults::effective_timeouts(
+            rt.settings(),
+            Some(profile_id),
+            Some("ssh"),
+            &profile.timeouts,
+        )?;
+        self.engine
+            .arm_timeout_override(profile_id, eff.timeouts.clone());
         // Real connection flow: registry entry, lifecycle events, engine auth.
         let _handle = manager
             .connect(profile_id)
@@ -97,7 +120,7 @@ impl TerminalService {
             profile_id.to_string(),
             ssh_handle,
             ssh_terminal::PtySize::default(),
-            &TimeoutConfig::default(),
+            &eff.timeouts,
         )
         .await?;
         let sid = session.session_id.clone();
@@ -196,5 +219,58 @@ impl TerminalService {
         self.handle().block_on(async {
             self.terminals.lock().await.remove(session_id);
         })
+    }
+}
+
+#[cfg(test)]
+mod timeout_resolution_tests {
+    use connection_manager::profile::TimeoutConfig;
+    use settings_engine::session_defaults::effective_timeouts;
+
+    fn runtime() -> (tempfile::TempDir, crate::runtime::Runtime) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rt = crate::runtime::Runtime::init(dir.path().to_str().unwrap()).expect("runtime");
+        (dir, rt)
+    }
+
+    fn set_global(rt: &crate::runtime::Runtime, id: &str, v: i64) {
+        rt.settings()
+            .set(
+                settings_engine::Scope::Global,
+                settings_engine::ScopeKey::Profile(String::new()),
+                id,
+                &serde_json::json!({"t":"int","v":v}),
+            )
+            .expect("set global");
+    }
+
+    #[test]
+    fn profile_timeouts_survive_when_no_settings_stored() {
+        let (_dir, rt) = runtime();
+        let base = TimeoutConfig {
+            connect_ms: 4242,
+            read_ms: 111,
+            write_ms: 222,
+            keepalive_interval_s: 333,
+            handshake_ms: None,
+        };
+        let eff =
+            effective_timeouts(rt.settings(), Some("p1"), Some("ssh"), &base).expect("effective");
+        assert_eq!(eff.timeouts, base, "no stored rows = identity");
+        assert_eq!(eff.handshake_ms, None);
+    }
+
+    #[test]
+    fn global_connect_override_applies_to_dial_timeouts() {
+        let (_dir, rt) = runtime();
+        set_global(&rt, "connections.connect_timeout_ms", 5000);
+        let base = TimeoutConfig {
+            connect_ms: 4242,
+            ..TimeoutConfig::default()
+        };
+        let eff =
+            effective_timeouts(rt.settings(), Some("p1"), Some("ssh"), &base).expect("effective");
+        assert_eq!(eff.timeouts.connect_ms, 5000, "global override wins");
+        assert_eq!(eff.timeouts.write_ms, base.write_ms, "no knob for write");
     }
 }

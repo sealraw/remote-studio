@@ -7,6 +7,7 @@
 
 pub mod def;
 pub mod registry;
+pub mod session_defaults;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -62,6 +63,29 @@ impl SettingsEngine {
     /// Registry-backed definition lookup.
     pub fn def(&self, id: &str) -> AppResult<&SettingDef> {
         self.registry.def(id)
+    }
+
+    /// Whether ANY stored row (server, protocol, or global) exists for `id`.
+    /// Consumers that must distinguish "explicit user override" from the
+    /// definition default (e.g. session defaults applied over a profile's
+    /// own `TimeoutConfig`) probe this before applying a value.
+    pub fn has_any_override(&self, id: &str) -> AppResult<bool> {
+        self.registry.def(id)?;
+        let repo = self.repo();
+        if !repo.list_global()?.iter().any(|s| s.id == id) {
+            let server_hit = repo.list_server()?.iter().any(|(_, s)| s.id == id);
+            if !server_hit {
+                let proto_hit = repo.list_protocol_maps()?.iter().any(|(_, map)| {
+                    serde_json::from_str::<HashMap<String, Json>>(map)
+                        .map(|m| m.contains_key(id))
+                        .unwrap_or(false)
+                });
+                if !proto_hit {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// Resolves the effective value for a setting, honoring scope precedence:

@@ -13,6 +13,7 @@ use jni::JNIEnv;
 use std::sync::{Arc, Mutex};
 
 use crate::runtime::{Runtime, SharedRuntime};
+use connection_manager::profile::TimeoutConfig;
 
 /// Global runtime slot; `nativeInit` fills it exactly once.
 static RUNTIME: Mutex<Option<SharedRuntime>> = Mutex::new(None);
@@ -529,7 +530,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_terminalConnect<'local>(
             return null_jstring();
         }
     };
-    match svc.connect(&pid, rt.manager()) {
+    match svc.connect(&pid, rt.manager(), &rt) {
         Ok(sid) => jstring_from(env, &sid),
         Err(e) => {
             throw_error(env, e.code, &e.message);
@@ -2142,6 +2143,13 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_monitorPoll<'local>(
             return null_jstring();
         }
     };
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
     let svc = match monitor_service() {
         Ok(s) => s,
         Err(e) => {
@@ -2149,7 +2157,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_monitorPoll<'local>(
             return null_jstring();
         }
     };
-    match svc.poll(&pid, &connection_manager::profile::TimeoutConfig::default()) {
+    match svc.poll(&pid, &session_timeouts_for(&rt, &pid)) {
         Ok(snap) => {
             // P7-05: publish alert transitions after every successful poll.
             // Evaluation is self-contained; events reach Kotlin via eventPump.
@@ -2183,6 +2191,13 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_monitorProcesses<'local>(
             return null_jstring();
         }
     };
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
     let svc = match monitor_service() {
         Ok(s) => s,
         Err(e) => {
@@ -2190,7 +2205,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_monitorProcesses<'local>(
             return null_jstring();
         }
     };
-    match svc.processes(&pid, &connection_manager::profile::TimeoutConfig::default()) {
+    match svc.processes(&pid, &session_timeouts_for(&rt, &pid)) {
         Ok(rows) => jstring_from(
             env,
             &serde_json::to_string(
@@ -2231,6 +2246,13 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_monitorKill<'local>(
             return;
         }
     };
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return;
+        }
+    };
     let svc = match monitor_service() {
         Ok(s) => s,
         Err(e) => {
@@ -2238,11 +2260,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_monitorKill<'local>(
             return;
         }
     };
-    if let Err(e) = svc.kill_process(
-        &pid_s,
-        pid as u32,
-        &connection_manager::profile::TimeoutConfig::default(),
-    ) {
+    if let Err(e) = svc.kill_process(&pid_s, pid as u32, &session_timeouts_for(&rt, &pid_s)) {
         throw_error(env, e.code, &e.message);
     }
 }
@@ -2294,6 +2312,27 @@ fn alert_thresholds_for(profile_id: &str) -> crate::monitor::AlertThresholds {
         mem_pct: get("monitoring.alert.mem_pct", defaults.mem_pct),
         disk_pct: get("monitoring.alert.disk_pct", defaults.disk_pct),
     }
+}
+
+/// Session defaults over a profile's `TimeoutConfig`: settings `connections.*`
+/// override only fields with a stored row (M28). Falls back to the profile
+/// value (or `TimeoutConfig::default()` when the profile cannot be read).
+fn session_timeouts_for(rt: &SharedRuntime, profile_id: &str) -> TimeoutConfig {
+    let base = rt
+        .profiles()
+        .get(profile_id)
+        .ok()
+        .flatten()
+        .map(|p| p.timeouts)
+        .unwrap_or_default();
+    settings_engine::session_defaults::effective_timeouts(
+        rt.settings(),
+        Some(profile_id),
+        Some("ssh"),
+        &base,
+    )
+    .map(|eff| eff.timeouts)
+    .unwrap_or(base)
 }
 
 /// Configured per-run timeout (`automation.timeout_ms`, Global scope).

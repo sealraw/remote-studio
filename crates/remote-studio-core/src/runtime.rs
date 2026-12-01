@@ -81,7 +81,9 @@ impl Runtime {
         // knob (Kotlin LaunchedEffect); suppression uses the service's own
         // min_interval (default 5 s).
         let monitor = Arc::new(
-            crate::monitor::MonitorService::new(db.clone(), vault.clone()).with_bus(bus.clone()),
+            crate::monitor::MonitorService::new(db.clone(), vault.clone())
+                .with_bus(bus.clone())
+                .with_settings(settings.clone()),
         );
         // Diagnostics (P8-02): persistent `Category::Error` subscriber writing
         // a bounded, level-filtered log to app-db. `spawn` handshakes so the

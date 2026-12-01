@@ -77,12 +77,22 @@ fn load_profile(
     rt: &SharedRuntime,
     profile_id: &str,
 ) -> app_errors::AppResult<connection_manager::profile::ConnectionProfile> {
-    rt.profiles().get(profile_id)?.ok_or_else(|| {
+    let mut profile = rt.profiles().get(profile_id)?.ok_or_else(|| {
         app_errors::AppError::new(
             app_errors::ErrorCode::NotFound,
             format!("profile {profile_id}"),
         )
-    })
+    })?;
+    // M28 session defaults: stored `connections.*` rows override the
+    // profile's own timeout fields before the SFTP dial.
+    let eff = settings_engine::session_defaults::effective_timeouts(
+        rt.settings(),
+        Some(profile_id),
+        Some("ssh"),
+        &profile.timeouts,
+    )?;
+    profile.timeouts = eff.timeouts;
+    Ok(profile)
 }
 
 async fn open_handle(

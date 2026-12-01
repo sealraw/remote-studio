@@ -222,6 +222,7 @@ impl AutomationService {
         let res = exec_on_profile(
             &self.db,
             &self.vault,
+            self.settings.as_ref(),
             profile_id,
             &command,
             std::time::Duration::from_millis(timeout_ms),
@@ -267,11 +268,27 @@ impl AutomationService {
 async fn exec_on_profile(
     db: &app_db::Db,
     vault: &std::sync::Arc<credential_vault::Vault>,
+    settings: Option<&settings_engine::SettingsEngine>,
     profile_id: &str,
     command: &str,
     timeout: std::time::Duration,
 ) -> app_errors::AppResult<RunResult> {
-    let profile = load_profile(db, profile_id)?;
+    let mut profile = load_profile(db, profile_id)?;
+    // M28 session defaults: stored `connections.*` rows override the
+    // profile's timeout fields; no rows → profile values.
+    let timeouts = match settings {
+        Some(s) => {
+            settings_engine::session_defaults::effective_timeouts(
+                s,
+                Some(profile_id),
+                Some("ssh"),
+                &profile.timeouts,
+            )?
+            .timeouts
+        }
+        None => profile.timeouts.clone(),
+    };
+    profile.timeouts = timeouts;
     let handle = tokio::time::timeout(
         timeout,
         ssh_engine::SshEngine::dial_for_profile(&profile, db.clone(), vault.clone()),
