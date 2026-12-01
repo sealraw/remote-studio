@@ -346,3 +346,8 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - **Decision:** `sftpEditOpen` downloads through `EditorSession::download` into `temp_dir()/rs-edit` and rejects with `InvalidInput` when the remote size exceeds the effective `editor.max_bytes`; bytes already transferred are discarded. One session per profile in a static map, replaced on re-open, consumed on save (retry = fresh open). Conflict strings map 1:1 onto `ConflictAction`.
 - **Rationale:** enforcing after download keeps the check at the single choke point the engine already returns metadata from; the editor is for text files, so a 1 MB default with a hard 64 MB ceiling is honest headroom, not silent memory growth.
 - **Date:** 2026-12-01.
+
+## D-051 — WAL `synchronous=NORMAL` instead of FULL (P9-02)
+- **Decision:** `app-db::Db::init_conn` sets `PRAGMA synchronous=NORMAL` after `journal_mode=WAL`. Vault KDF parameters stay at the spec values (Argon2id m=64 MiB, t=3, p=1) — the measurable init cost there is mandatory security work, not overhead to tune away.
+- **Rationale:** in WAL mode NORMAL is fully consistent across application crashes/process kills; only an OS-level or power failure can lose the tail of the most recent commits, and every table holds reconstructible state (settings, session history, diagnostics, profiles) rather than ledger-grade records. FULL's per-commit fsync measured 2.7 ms per DDL commit and 11–16 ms for the 7 fresh migrations; NORMAL yields 2.4 ms and 1.5 ms respectively, and `Runtime::init` cold p50 126.2 → 115.2 ms (release, 2-CPU VM). A `verify_pragma` probe confirmed the connection reports `synchronous=1`.
+- **Date:** 2026-12-01.
