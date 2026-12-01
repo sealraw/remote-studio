@@ -37,6 +37,15 @@ impl Db {
             .map_err(|e| db_err("pragma wal", e))?;
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(|e| db_err("pragma foreign_keys", e))?;
+        // WAL + synchronous=NORMAL (P9-02): every tx commit fsyncs the WAL in
+        // FULL mode (~2-3 ms per commit on this class of device storage); in
+        // WAL mode NORMAL still guarantees consistency across app crashes —
+        // only a power/OS failure can lose the tail of recent commits, which
+        // the schema never relies on (all rows are reconstructible state:
+        // settings, session history, diagnostics). Measured: fresh-db init
+        // (7 migrations) 11-16 ms → 2.4 ms; DDL commit 2.7 → 1.5 ms.
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(|e| db_err("pragma synchronous", e))?;
         // integrity check (fast for our sizes); result recorded, failure is fatal
         let ok: String = conn
             .query_row("PRAGMA integrity_check", [], |r| r.get(0))
