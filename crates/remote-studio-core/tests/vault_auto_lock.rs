@@ -48,13 +48,37 @@ fn activity_resets_idle_deadline() {
             &serde_json::json!({"t":"int","v":1}),
         )
         .expect("set");
+    // Deterministic: age the idle clock just past the deadline, tick, and
+    // confirm the lock fires; fresh activity then un-ages it and the next
+    // tick must NOT lock. No wall-clock race against the 1 s ticker.
+    rt.vault_auto_lock().force_idle_for(2);
+    rt.vault_auto_lock().tick();
+    assert_eq!(rt.vault_status_code(), 2, "past-deadline idle locks");
+
+    rt.vault_unlock("passphrase").expect("unlock");
     for _ in 0..2 {
-        std::thread::sleep(std::time::Duration::from_millis(600));
         rt.note_vault_activity();
+        rt.vault_auto_lock().tick();
         assert_eq!(rt.vault_status_code(), 1, "activity keeps vault open");
     }
-    // The ticker enforces the deadline on a 1 s cadence, so the lock lands
-    // within ~1 s after the deadline — poll instead of a fixed sleep.
+
+    rt.vault_auto_lock().force_idle_for(2);
+    rt.vault_auto_lock().tick();
+    assert_eq!(rt.vault_status_code(), 2, "silence locks again");
+
+    // Real-ticker side: repeated activity holds it open past the old
+    // deadline; silence after that locks it (poll, never assert-against-sleep).
+    rt.vault_unlock("passphrase").expect("unlock");
+    let hold_until = std::time::Instant::now() + std::time::Duration::from_millis(2400);
+    while std::time::Instant::now() < hold_until {
+        rt.note_vault_activity();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(
+            rt.vault_status_code(),
+            1,
+            "repeated activity keeps the vault open past the 1 s deadline"
+        );
+    }
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2500);
     loop {
         if rt.vault_status_code() == 2 {
@@ -62,7 +86,7 @@ fn activity_resets_idle_deadline() {
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "vault must auto-lock within ~1 s of the idle deadline"
+            "silence after activity must still lock"
         );
         std::thread::sleep(std::time::Duration::from_millis(100));
     }

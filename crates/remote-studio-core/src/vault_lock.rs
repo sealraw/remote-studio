@@ -6,26 +6,31 @@
 //! emits `LockStateChanged`, which is deliberately NOT activity — a lock
 //! must not keep the vault open.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use app_events::{Category, Event, EventBus};
 
 pub struct VaultAutoLock {
     vault: std::sync::Arc<credential_vault::Vault>,
     settings: settings_engine::SettingsEngine,
     last_activity_ms: AtomicU64,
-    running: std::sync::atomic::AtomicBool,
+    spawned: AtomicBool,
+    observing: AtomicBool,
 }
 
 impl VaultAutoLock {
     pub fn new(
-        vault: std::sync::Arc<credential_vault::Vault>,
+        vault: Arc<credential_vault::Vault>,
         settings: settings_engine::SettingsEngine,
     ) -> Self {
         Self {
             vault,
             settings,
             last_activity_ms: AtomicU64::new(now_ms()),
-            running: std::sync::atomic::AtomicBool::new(false),
+            spawned: AtomicBool::new(false),
+            observing: AtomicBool::new(false),
         }
     }
 
@@ -37,7 +42,7 @@ impl VaultAutoLock {
 
     /// Starts the 1 s ticker. Idempotent: a second call is a no-op.
     pub fn spawn(self: &std::sync::Arc<Self>) {
-        if self.running.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if self.spawned.swap(true, Ordering::SeqCst) {
             return;
         }
         let me = self.clone();
@@ -48,6 +53,38 @@ impl VaultAutoLock {
                 me.tick();
             })
             .expect("spawn vault auto-lock thread");
+    }
+
+    /// Subscribes to `Category::Vault` so secret mutations
+    /// (`SecretChanged`/`SecretRemoved`) count as activity — the same bus the
+    /// vault publishes on. `LockStateChanged` is deliberately ignored: a lock
+    /// must not keep the vault open. Idempotent via `observing`.
+    pub fn observe(self: &Arc<Self>, bus: EventBus) {
+        if self.observing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("vault-auto-lock-events".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("vault auto-lock event runtime");
+                rt.block_on(async move {
+                    let mut rx = bus.subscribe(&[Category::Vault]);
+                    while let Ok(ev) = rx.recv().await {
+                        if let Event::Vault(
+                            app_events::events::VaultEvent::SecretChanged { .. }
+                            | app_events::events::VaultEvent::SecretRemoved { .. },
+                        ) = ev
+                        {
+                            me.note_activity();
+                        }
+                    }
+                });
+            })
+            .expect("spawn vault auto-lock event thread");
     }
 
     /// One deadline check. Exposed for tests: no sleeps needed beyond the

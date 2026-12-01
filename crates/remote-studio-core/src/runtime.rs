@@ -99,6 +99,7 @@ impl Runtime {
             vault.clone(),
             settings.clone(),
         ));
+        vault_auto_lock.observe(bus.clone());
         vault_auto_lock.spawn();
         Ok(Self {
             db,
