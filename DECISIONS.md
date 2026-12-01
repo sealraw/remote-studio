@@ -332,3 +332,17 @@ Status legend: ACCEPTED / SUPERSEDED / REVISIT.
 - **Confirmed fact (b):** the REAL blocker is unchanged and external to the code: no USB-serial device path exists anywhere in this environment — no `/dev/ttyUSB*`/`/dev/ttyACM*`, `lsusb` lists only root hubs (no USB-host serial hardware, no physical Android device with OTG serial). `/dev/ttyS0` remains `root:dialout 660` (EACCES for the app user). The feature cannot be exercised end-to-end: no real peer, no Android USB-permission flow, no on-device behavior.
 - **Disposition:** serial console stays out of the UI. The engineering prerequisite list in the previous amendment is now REDUCED: item (1) is DONE-and-verified (the pinned chain is bionic-viable and the bridge surface compiles + exports 78/78 on aarch64), so the only remaining prerequisites are (2) USB-serial enumeration + Android USB-permission request and (3) a physical device with serial hardware to test against. When those exist, `serial-engine` can be built against the pty-backed host fixture without re-litigating the toolchain.
 - **Date:** 2026-11-30.
+
+## D-048 — Session defaults resolve with override-ONLY semantics (P8-04)
+- **Decision:** `effective_timeouts` applies a `connections.*` value ONLY when a stored row exists for that id (checked via `has_any_override` per id); missing or corrupt rows fall back to the profile's own timeouts. `handshake_ms` is a dial-only `Option<u64>` on `TimeoutConfig` — never persisted, never round-tripped through profile storage.
+- **Rationale:** a settings default must never silently override an explicit per-profile timeout the user configured; only a deliberate stored override does. Corrupt rows fail open to profile values (session still connects) instead of refusing dial.
+- **Cleanup:** `connection.keepalive.interval` def deleted — duplicate of `connections.keepalive_interval_s`, no remaining consumer.
+
+## D-049 — Vault auto-lock policy stays entirely with the timer (P8-05)
+- **Decision:** one knob `security.lock.auto_lock_s` (0–3600, 0 = off). A 1 s ticker thread locks after idle ≥ threshold; idle resets only via `Runtime::note_vault_activity()` (secret CRUD + UI feed). `onStop` (backgrounding) counts as activity, NOT as a forced lock; `LockStateChanged` is not activity.
+- **Rationale:** `vault.auto_lock_on_background` (spec placeholder) would be a duplicate knob racing the timer; corrupt settings fail closed to the 300 s default; the app already locks on the next activity check past the deadline.
+
+## D-050 — Editor bridge refuses oversize opens instead of truncating or buffering (P8-06)
+- **Decision:** `sftpEditOpen` downloads through `EditorSession::download` into `temp_dir()/rs-edit` and rejects with `InvalidInput` when the remote size exceeds the effective `editor.max_bytes`; bytes already transferred are discarded. One session per profile in a static map, replaced on re-open, consumed on save (retry = fresh open). Conflict strings map 1:1 onto `ConflictAction`.
+- **Rationale:** enforcing after download keeps the check at the single choke point the engine already returns metadata from; the editor is for text files, so a 1 MB default with a hard 64 MB ceiling is honest headroom, not silent memory growth.
+- **Date:** 2026-12-01.
