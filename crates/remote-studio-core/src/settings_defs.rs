@@ -283,5 +283,39 @@ pub fn builtin_defs() -> Vec<SettingDef> {
             keywords: vec!["density".into(), "ui".into(), "compact".into()],
             applies: ApplicationPoint::Immediate,
         },
+        SettingDef {
+            id: "editor.max_bytes".into(),
+            value_type: ValueType::Int,
+            default: json!({"t":"int","v":1_000_000}),
+            range: Some(Range {
+                min: 1024.0,
+                max: 64_000_000.0,
+            }),
+            enum_variants: None,
+            allowed_scopes: vec![Scope::Global],
+            description: "Max remote file size the editor will open (bytes)".into(),
+            keywords: vec!["editor".into(), "sftp".into(), "limit".into()],
+            applies: ApplicationPoint::Immediate,
+        },
     ]
+}
+
+#[cfg(test)]
+mod editor_max_bytes_tests {
+    use super::*;
+
+    #[test]
+    fn editor_max_bytes_def_is_global_immediate_int() {
+        let defs = builtin_defs();
+        let d = defs
+            .iter()
+            .find(|d| d.id == "editor.max_bytes")
+            .expect("editor.max_bytes def exists");
+        assert_eq!(d.value_type, ValueType::Int);
+        assert_eq!(d.allowed_scopes, vec![Scope::Global]);
+        assert_eq!(d.applies, ApplicationPoint::Immediate);
+        assert_eq!(d.default, json!({"t":"int","v":1_000_000}));
+        let r = d.range.expect("range present");
+        assert_eq!((r.min, r.max), (1024.0, 64_000_000.0));
+    }
 }

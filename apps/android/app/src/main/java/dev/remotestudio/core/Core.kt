@@ -125,6 +125,11 @@ object Core {
     // timer's idle deadline (UI touches secrets, or app foreground beats).
     external fun vaultLock()
     external fun noteVaultActivity()
+    // Remote text editor (P8-06): open downloads the file (rejecting
+    // anything over `editor.max_bytes`); save uploads with a conflict
+    // action — "overwrite" | "redownload" | "cancel".
+    external fun sftpEditOpen(profileId: String, path: String): String?
+    external fun sftpEditSave(profileId: String, content: String, conflict: String): String?
 
     /** Initializes the core runtime against the app-private data dir. */
     fun init(dataDir: String) {

@@ -121,6 +121,14 @@ impl Default for SftpEngine {
     }
 }
 
+/// The one open-mode for (re)creating a remote file wholesale: create or
+/// truncate, then write. Every "replace remote file" path shares this.
+pub fn open_flags_create_write() -> russh_sftp::protocol::OpenFlags {
+    russh_sftp::protocol::OpenFlags::CREATE
+        | russh_sftp::protocol::OpenFlags::TRUNCATE
+        | russh_sftp::protocol::OpenFlags::WRITE
+}
+
 /// Maps an russh-sftp client error to a typed AppError, preserving the
 /// server's own message text.
 pub fn map_status(context: String) -> impl Fn(russh_sftp::client::error::Error) -> AppError + Send {

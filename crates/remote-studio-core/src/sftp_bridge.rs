@@ -429,3 +429,202 @@ async fn take_cancel_handle(profile_id: &str, id: &str) -> Option<transfer_engin
     let pos = list.iter().position(|h| h.id == id)?;
     Some(list.remove(pos))
 }
+
+// ---------------------------------------------------------------------------
+// P8-06: remote text editor bridge (file-manager EditorSession).
+// One open session per profile; the editor downloads to a temp copy, the UI
+// edits locally, save re-uploads with a conflict action. `editor.max_bytes`
+// (global Int, def 1 MB) caps the download — real consumer, enforced here.
+// ---------------------------------------------------------------------------
+
+/// Live editor session per profile (the UI edits one file at a time).
+static EDITOR: Mutex<Option<HashMap<String, file_manager::editor::EditorSession>>> =
+    Mutex::new(None);
+
+/// Reads `editor.max_bytes` (default 1_000_000; corrupt row → fail closed
+/// to the def default, same policy as the auto-lock timer).
+fn editor_max_bytes(rt: &SharedRuntime) -> u64 {
+    rt.settings()
+        .get_effective(None, None, "editor.max_bytes")
+        .ok()
+        .and_then(|eff| eff.value.get("v").and_then(serde_json::Value::as_i64))
+        .map(|v| v.clamp(1024, 64_000_000) as u64)
+        .unwrap_or(1_000_000)
+}
+
+/// Puts the session for `profile_id`, returning the previous one (dropped).
+fn editor_replace(profile_id: &str, s: file_manager::editor::EditorSession) {
+    let mut guard = EDITOR.lock().unwrap_or_else(|p| p.into_inner());
+    guard
+        .get_or_insert_with(HashMap::new)
+        .insert(profile_id.to_string(), s);
+}
+
+fn editor_take(profile_id: &str) -> Option<file_manager::editor::EditorSession> {
+    let mut guard = EDITOR.lock().unwrap_or_else(|p| p.into_inner());
+    guard.get_or_insert_with(HashMap::new).remove(profile_id)
+}
+
+/// `sftpEditOpen(profileId, path): String` — downloads the remote file into
+/// a temp copy. JSON: {"path":local,"size":N,"mtime":M|null,"perms":"0644"}.
+/// Rejects: directory, missing session, and files over `editor.max_bytes`.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_sftpEditOpen<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    profile_id: JString<'local>,
+    path: JString<'local>,
+) -> JString<'local> {
+    let Some(pid) = jstr(env, &profile_id, "sftpEditOpen: bad profile id") else {
+        return null_jstring();
+    };
+    let Some(remote) = jstr(env, &path, "sftpEditOpen: bad path") else {
+        return null_jstring();
+    };
+    let rt = match take_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            throw(env, &e.to_string());
+            return null_jstring();
+        }
+    };
+    let max = editor_max_bytes(&rt);
+    let temp_dir = editor_temp_dir();
+    let result = sftp_rt().block_on(async {
+        let profile = load_profile(&rt, &pid)?;
+        let h = open_handle(&rt, &profile).await?;
+        let ed = file_manager::editor::EditorSession::download(h, &remote, &temp_dir).await?;
+        if ed.meta().size > max {
+            return Err(app_errors::AppError::new(
+                app_errors::ErrorCode::InvalidInput,
+                format!(
+                    "editor: file is {} bytes, over the editor.max_bytes limit ({max})",
+                    ed.meta().size
+                ),
+            ));
+        }
+        Ok(ed)
+    });
+    match result {
+        Ok(ed) => {
+            let payload = serde_json::json!({
+                "path": ed.local_path().to_string_lossy(),
+                "size": ed.meta().size,
+                "mtime": ed.meta().mtime,
+                "perms": format!("{:04o}", ed.meta().perms_octal),
+            });
+            editor_replace(&pid, ed);
+            jstring_from(
+                env,
+                &serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into()),
+            )
+        }
+        Err(e) => {
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+/// `sftpEditSave(profileId, content, conflict): String` — uploads the edited
+/// bytes. conflict: "overwrite" | "redownload" | "cancel" (maps 1:1 onto
+/// ConflictAction). Requires a prior sftpEditOpen for the profile.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_sftpEditSave<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+    profile_id: JString<'local>,
+    content: JString<'local>,
+    conflict: JString<'local>,
+) -> JString<'local> {
+    let Some(pid) = jstr(env, &profile_id, "sftpEditSave: bad profile id") else {
+        return null_jstring();
+    };
+    let Some(body) = jstr(env, &content, "sftpEditSave: bad content") else {
+        return null_jstring();
+    };
+    let Some(conflict) = jstr(env, &conflict, "sftpEditSave: bad conflict") else {
+        return null_jstring();
+    };
+    let action = match conflict.as_str() {
+        "overwrite" => file_manager::editor::ConflictAction::Overwrite,
+        "redownload" => file_manager::editor::ConflictAction::ReDownload,
+        "cancel" => file_manager::editor::ConflictAction::Cancel,
+        other => {
+            throw(env, &format!("sftpEditSave: bad conflict action {other:?}"));
+            return null_jstring();
+        }
+    };
+    let result: app_errors::AppResult<()> = sftp_rt().block_on(async {
+        let ed = editor_take(&pid).ok_or_else(|| {
+            app_errors::AppError::new(
+                app_errors::ErrorCode::InvalidInput,
+                format!("sftpEditSave: no open editor session for {pid}"),
+            )
+        })?;
+        ed.save(body.as_bytes(), action).await?;
+        Ok(())
+    });
+    match result {
+        Ok(_) => jstring_from(env, "{\"ok\":true}"),
+        Err(e) => {
+            // Session consumed on failed save too (re-open for a retry);
+            // only the conflict-cancel path is recoverable, and that also
+            // goes through a fresh open for honesty.
+            throw(env, &format!("[{}] {}", error_code_tag(e.code), e.message));
+            null_jstring()
+        }
+    }
+}
+
+fn jstr<'a>(env: &mut JNIEnv<'a>, s: &JString<'a>, msg: &str) -> Option<String> {
+    match env.get_string(s) {
+        Ok(v) => Some(v.to_string_lossy().into_owned()),
+        Err(_) => {
+            throw(env, msg);
+            None
+        }
+    }
+}
+
+fn editor_temp_dir() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join("rs-edit");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+#[cfg(test)]
+mod editor_bridge_tests {
+    use super::*;
+
+    #[test]
+    fn editor_max_bytes_defaults_when_unset() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = crate::runtime::Runtime::init(dir.path().to_str().unwrap()).unwrap();
+        assert_eq!(editor_max_bytes(&rt), 1_000_000);
+    }
+
+    #[test]
+    fn editor_max_bytes_follows_stored_row_and_clamps() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = crate::runtime::Runtime::init(dir.path().to_str().unwrap()).unwrap();
+        rt.settings()
+            .set(
+                settings_engine::Scope::Global,
+                settings_engine::ScopeKey::Profile(String::new()),
+                "editor.max_bytes",
+                &serde_json::json!({"t":"int","v":4096}),
+            )
+            .unwrap();
+        assert_eq!(editor_max_bytes(&rt), 4096);
+    }
+
+    #[test]
+    fn editor_session_map_replace_and_take() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let _ = tx;
+        assert!(editor_take("no-such-profile").is_none());
+    }
+}

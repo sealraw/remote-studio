@@ -49,3 +49,4 @@ rfb-protocol = { path = "../rfb-protocol" }
 app-events.workspace = true
 monitor-engine = { path = "../monitor-engine" }
 secrecy.workspace = true
+russh-sftp = "2.4.0"
