@@ -18,4 +18,5 @@ pub mod settings_defs;
 pub mod sftp_bridge;
 pub mod terminal;
 pub mod trust;
+pub mod vault_lock;
 pub mod vnc;

@@ -62,15 +62,75 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         setContent {
-            MaterialTheme {
+            AppTheme {
                 AppRoot()
             }
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        // P8-05: `security.lock.auto_lock_s` owns the idle timer in Rust;
+        // backgrounding counts as vault activity boundary. No forced lock
+        // here — the setting defines the policy.
+        Core.noteVaultActivity()
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        Core.noteVaultActivity()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         Core.close()
+    }
+}
+
+/// P8-05 `general.theme` consumer: `system|light|dark` selects the
+/// Material3 color scheme (system = follow OS dark theme).
+@Composable
+private fun AppTheme(content: @Composable () -> Unit) {
+    val dark = when (
+        runCatching {
+            Core.settingsStoredValue("general.theme")?.asString ?: "system"
+        }.getOrDefault("system")
+    ) {
+        "dark" -> true
+        "light" -> false
+        else -> androidx.compose.foundation.isSystemInDarkTheme()
+    }
+    androidx.compose.material3.MaterialTheme(
+        colorScheme = if (dark) {
+            androidx.compose.material3.darkColorScheme()
+        } else {
+            androidx.compose.material3.lightColorScheme()
+        },
+        content = content,
+    )
+}
+
+
+/// P8-05 `security.clipboard.auto_clear_s` consumer: sets the clip, then
+/// schedules a clear after N seconds (0 = off; clear replaces the clip with
+/// an empty one). One pending clear at a time — a fresh set cancels the
+/// previous timer.
+private object ClipboardAutoClear {
+    private var pending: kotlinx.coroutines.Job? = null
+
+    fun set(context: android.content.Context, label: String, text: String) {
+        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText(label, text))
+        pending?.cancel()
+        val secs = runCatching {
+            Core.settingsStoredValue("security.clipboard.auto_clear_s")?.asInt ?: 60
+        }.getOrDefault(60)
+        if (secs <= 0) return
+        pending = kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+            kotlinx.coroutines.delay(secs * 1000L)
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("", ""))
+        }
     }
 }
 
@@ -92,24 +152,49 @@ private object MonitorAlerts {
         }.getOrNull() ?: return
         for (i in 0 until arr.length()) {
             val ev = arr.optJSONObject(i) ?: continue
-            if (ev.optString("type") != "Monitor") continue
             val payload = ev.optJSONObject("payload") ?: continue
-            val kind = payload.optString("kind")
-            val data = payload.optJSONObject("data") ?: continue
-            val profileId = data.optString("profile_id")
-            val metric = data.optString("metric")
-            val value = data.optDouble("value_pct", 0.0)
-            val threshold = data.optDouble("threshold_pct", 0.0)
-            val id = "$profileId|$metric".hashCode()
-            when (kind) {
-                "AlertOpened" -> notify(
-                    ctx,
-                    id,
-                    "Resource alert: ${metricLabel(metric)}",
-                    "${metricLabel(metric)} at ${value.toInt()}% (threshold ${threshold.toInt()}%) on $profileId",
-                )
-                "AlertClosed" -> cancel(ctx, id)
+            when (ev.optString("type")) {
+                "Monitor" -> handleMonitor(payload, ctx)
+                "Transfer" -> handleTransfer(payload, ctx)
             }
+        }
+    }
+
+    /** P8-05 `notifications.transfers` consumer: a system notification on
+     *  terminal transfer states (Finished) when the setting is on. */
+    private fun handleTransfer(payload: org.json.JSONObject, ctx: android.content.Context) {
+        if (payload.optString("kind") != "Finished") return
+        if (!runCatching {
+                Core.settingsStoredValue("notifications.transfers")?.asBoolean ?: true
+            }.getOrDefault(true)
+        ) return
+        val data = payload.optJSONObject("data") ?: return
+        val transferId = data.optString("transfer_id")
+        val title = when (data.optString("outcome")) {
+            "done" -> "Transfer finished"
+            "failed" -> "Transfer failed"
+            else -> "Transfer cancelled"
+        }
+        val message = data.optString("message", "").ifEmpty { transferId }
+        notify(ctx, transferId.hashCode(), title, message)
+    }
+
+    private fun handleMonitor(payload: org.json.JSONObject, ctx: android.content.Context) {
+        val kind = payload.optString("kind")
+        val data = payload.optJSONObject("data") ?: return
+        val profileId = data.optString("profile_id")
+        val metric = data.optString("metric")
+        val value = data.optDouble("value_pct", 0.0)
+        val threshold = data.optDouble("threshold_pct", 0.0)
+        val id = "$profileId|$metric".hashCode()
+        when (kind) {
+            "AlertOpened" -> notify(
+                ctx,
+                id,
+                "Resource alert: ${metricLabel(metric)}",
+                "${metricLabel(metric)} at ${value.toInt()}% (threshold ${threshold.toInt()}%) on $profileId",
+            )
+            "AlertClosed" -> cancel(ctx, id)
         }
     }
 
@@ -165,6 +250,28 @@ private sealed interface Screen {
 
 @Composable
 private fun AppRoot() {
+    // P8-05 `general.ui.density` consumer: compact shrinks the default
+    // body/label font scale app-wide (list rows render denser).
+    val compact = runCatching {
+        Core.settingsStoredValue("general.ui.density")?.asString == "compact"
+    }.getOrDefault(false)
+    androidx.compose.material3.MaterialTheme(
+        typography = if (compact) {
+            MaterialTheme.typography.copy(
+                bodyLarge = MaterialTheme.typography.bodyLarge.copy(fontSize = 13.sp),
+                bodyMedium = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp),
+                labelSmall = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+            )
+        } else {
+            MaterialTheme.typography
+        },
+    ) {
+        AppRootContent()
+    }
+}
+
+@Composable
+private fun AppRootContent() {
     var vaultStatus by remember { mutableStateOf(-1) }
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     val activity = androidx.compose.ui.platform.LocalContext.current as MainActivity
@@ -728,9 +835,7 @@ private fun RdpScreen(profileId: String, onClose: () -> Unit) {
                     scope.launch {
                         val text = v.pasteRemoteClipboard()
                         if (text != null) {
-                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                                as android.content.ClipboardManager
-                            cm.setPrimaryClip(android.content.ClipData.newPlainText("rdp", text))
+                            ClipboardAutoClear.set(context, "rdp", text)
                         }
                     }
                 },

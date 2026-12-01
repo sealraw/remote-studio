@@ -120,6 +120,12 @@ object Core {
     external fun diagnosticsLogs(filterJson: String?, limit: Int): String?
     external fun diagnosticsClear(): Int
 
+    // Vault auto-lock (P8-05): explicit lock from the UI; the Rust timer
+    // (`security.lock.auto_lock_s`) locks on its own. Activity resets the
+    // timer's idle deadline (UI touches secrets, or app foreground beats).
+    external fun vaultLock()
+    external fun noteVaultActivity()
+
     /** Initializes the core runtime against the app-private data dir. */
     fun init(dataDir: String) {
         val handle = nativeInit(dataDir)
@@ -492,6 +498,14 @@ object Core {
             favorite = o.getBoolean("favorite"),
             changedAtMs = if (o.isNull("changedAtMs")) null else o.getLong("changedAtMs"),
         )
+    }
+
+    /** Typed effective value for one setting id (null = none/error). */
+    fun settingsStoredValue(id: String): SettingValue? {
+        val raw = settingsGet(id) ?: return null
+        val o = JSONObject(raw)
+        val sv = o.optJSONObject("value") ?: return null
+        return SettingValue(sv.getString("t"), sv.opt("v"))
     }
 
     /** All setting rows, registry order. */

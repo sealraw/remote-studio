@@ -26,6 +26,7 @@ pub struct Runtime {
     rdp_service: Arc<crate::rdp::RdpService>,
     monitor: Arc<crate::monitor::MonitorService>,
     diagnostics: Arc<crate::diagnostics::DiagnosticsService>,
+    vault_auto_lock: Arc<crate::vault_lock::VaultAutoLock>,
 }
 
 impl Runtime {
@@ -92,6 +93,13 @@ impl Runtime {
             crate::diagnostics::DiagnosticsService::new(db.clone()).with_settings(settings.clone()),
         );
         diagnostics.spawn(bus.clone());
+        // Vault auto-lock (M29): locks an unlocked vault after
+        // `security.lock.auto_lock_s` seconds of inactivity (0 = off).
+        let vault_auto_lock = Arc::new(crate::vault_lock::VaultAutoLock::new(
+            vault.clone(),
+            settings.clone(),
+        ));
+        vault_auto_lock.spawn();
         Ok(Self {
             db,
             bus,
@@ -104,7 +112,20 @@ impl Runtime {
             rdp_service,
             monitor,
             diagnostics,
+            vault_auto_lock,
         })
+    }
+
+    /// Vault auto-lock service (M29): real consumer of
+    /// `security.lock.auto_lock_s`.
+    pub fn vault_auto_lock(&self) -> Arc<crate::vault_lock::VaultAutoLock> {
+        self.vault_auto_lock.clone()
+    }
+
+    /// UI-reported vault activity (copy-to-clipboard, vault screen open):
+    /// resets the auto-lock idle deadline.
+    pub fn note_vault_activity(&self) {
+        self.vault_auto_lock.note_activity();
     }
     /// Diagnostics service (P8-02): bounded persisted error log.
     pub fn diagnostics(&self) -> Arc<crate::diagnostics::DiagnosticsService> {

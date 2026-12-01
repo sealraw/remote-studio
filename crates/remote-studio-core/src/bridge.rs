@@ -3156,3 +3156,29 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_diagnosticsClear(
         }
     }
 }
+
+/// `vaultLock(): void` — explicit lock from the UI (M29); the Rust
+/// auto-lock timer (`security.lock.auto_lock_s`) locks on its own.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_vaultLock(
+    _env: &mut JNIEnv,
+    _class: JClass,
+) {
+    if let Ok(rt) = take_runtime() {
+        rt.vault().lock();
+    }
+}
+
+/// `noteVaultActivity(): void` — UI activity feed for the auto-lock timer
+/// (M29): any secret-adjacent UI touch resets the idle deadline.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_noteVaultActivity(
+    _env: &mut JNIEnv,
+    _class: JClass,
+) {
+    if let Ok(rt) = take_runtime() {
+        rt.note_vault_activity();
+    }
+}
