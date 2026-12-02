@@ -57,13 +57,32 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        createMonitorChannel()
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
-        }
+        // v0.10.1 crash-safe startup: guard every step that can kill the
+        // process before the first frame. A failure shows the on-screen
+        // report (files/crash.log on-device) instead of the system
+        // "telah berhenti" dialog, so the user can screenshot the cause.
+        val started = StartupGuard.run(
+            this,
+            "load native core" to {
+                check(Core.libraryLoaded) { "libremote_studio_core.so failed to load (ABI/device?)" }
+            },
+            "core init (db migrate + vault)" to {
+                Core.init(getExternalFilesDir(null)?.absolutePath ?: filesDir.absolutePath)
+            },
+            "notification channel" to { createMonitorChannel() },
+            "notification permission" to {
+                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+                }
+            },
+        )
         setContent {
-            AppTheme {
-                AppRoot()
+            if (!started) {
+                StartupGuard.StartupErrorScreen(onRetry = { recreate() })
+            } else {
+                AppTheme {
+                    AppRoot()
+                }
             }
         }
     }
@@ -73,17 +92,17 @@ class MainActivity : ComponentActivity() {
         // P8-05: `security.lock.auto_lock_s` owns the idle timer in Rust;
         // backgrounding counts as vault activity boundary. No forced lock
         // here — the setting defines the policy.
-        Core.noteVaultActivity()
+        StartupGuard.safe("onStop noteVaultActivity") { Core.noteVaultActivity() }
     }
 
     override fun onUserInteraction() {
         super.onUserInteraction()
-        Core.noteVaultActivity()
+        StartupGuard.safe("onUserInteraction noteVaultActivity") { Core.noteVaultActivity() }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        Core.close()
+        StartupGuard.safe("onDestroy close") { Core.close() }
     }
 }
 

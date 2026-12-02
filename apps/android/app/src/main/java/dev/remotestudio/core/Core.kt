@@ -13,7 +13,14 @@ object Core {
     // error screen (StartupGuard) instead of crashing the process.
     init {
         runCatching { System.loadLibrary("remote_studio_core") }
+            .onSuccess { libraryLoaded = true }
     }
+
+    /** False when the object initializer's load failed (startup error
+     *  screen reads this; Core.init fails fast instead of a raw JNI error). */
+    @Volatile
+    var libraryLoaded: Boolean = false
+        private set
 
     /** Thrown by JNI when a core call fails; message carries the AppError text. */
     class CoreException(message: String) : Exception(message)
