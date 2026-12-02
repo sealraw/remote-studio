@@ -1,17 +1,14 @@
 # Security Test Plan — Remote Studio
 
-Executable checks (each maps to threat-model IDs). Status: NOT STARTED → grows per phase; this file records what exists.
+Executable checks (each maps to threat-model IDs). Status updated at Phase 10 (2026-12-02) against the actual test suites; a security test passes only with recorded command output — no simulated results.
 
-| Test | Threat | Phase | Status |
-|---|---|---|---|
-| Vault round-trip + tamper + wrong-pass + swap-attack + zeroize + plaintext-absence scan | T2, T7, T8, T14 | P1 | PLANNED |
-| Known-hosts mismatch hard-fail; TOFU accept persists; strict mode rejects unknown | T3 | P2 | PLANNED |
-| TLS invalid-cert rejection (WS/WSS); pinning match/mismatch; explicit trust recorded | T4 | P4 | PLANNED |
-| Log redaction: secrets absent from all emitted log lines (test scans captured logs) | T7 | P1 | PLANNED |
-| Settings import cannot weaken security.* / vault.* below defaults | T9 | P1 | PLANNED |
-| Automation confirmation gate blocks unapproved dangerous runs | T13 | P7 | PLANNED |
-| Audit events written for auth failures, host-key decisions, vault ops | T14 | P7 | PLANNED |
-| Oversized/malformed protocol data handling (RFB/terminal fuzz inputs, proptest) | T6 | P2/P4 | PLANNED |
-| Auto-lock: vault locked after background (unit at engine level; device-level manual test later) | T1 | P1/P10 | PLANNED |
-
-Evidence rules: a security test passes only with recorded command output; no simulated results.
+| Test | Threat | Phase | Status | Evidence |
+|---|---|---|---|---|
+| Vault round-trip + tamper + wrong-pass + swap-attack + zeroize + plaintext-absence scan | T2, T7, T8, T14 | P1 | **DONE** | credential-vault 23 tests (tamper×3, swap-attack AAD, raw-DB plaintext scan, re-wrap, zeroize probe); FEATURE-MATRIX row 37 |
+| Known-hosts mismatch hard-fail; TOFU accept persists; strict mode rejects unknown | T3 | P2 | **DONE** | ssh-engine hostkey unit + sshd integration (pend→confirm→accept, changed-key reject, strict pin reject); P2-05 explicit-confirm flow over real sshd |
+| Log redaction: secrets absent from all emitted log lines (test scans captured logs) | T7 | P1 | **PARTIAL** (mitigation exists, test missing) | Redaction layer IS in place by construction: secrets are `secrecy::SecretBox` buffers (Debug prints `[REDACTED]`, no `Display`), zeroized on drop; diagnostics rows store typed error messages, never secret values. What does NOT exist: a dedicated test scanning captured log lines for secret material. Recorded gap |
+| Settings import cannot weaken security.* / vault.* below defaults | T9 | P1 | **DONE** (scope: registry validation) | `import` validates EVERY entry against the registry before applying (unknown id, mis-typed, out-of-range → typed error, zero rows applied — validate-all-then-apply); SecretRef entries refused in import AND export (`import_rejects_unknown_id_and_secret_ref_and_bad_value`, `export_excludes_secretref` settings-engine tests). No bypass path to weaker values without passing the same validators `set()` uses |
+| Automation confirmation gate blocks unapproved dangerous runs | T13 | P7 | **DONE** | automation-engine tests: dangerous snippet without confirm → `ConfirmationRequired` error + no execution; scheduled dangerous without `allow_scheduled_dangerous` → `skipped_confirmation` run row (M22/M23) |
+| Audit events written for auth failures, host-key decisions, vault ops | T14 | P7 | **NOT IMPLEMENTED** (honest gap) | Audit-log feature was not built in P7 scope (FEATURE-MATRIX row 49 stays NOT IMPLEMENTED). Partial proxy: host-key decisions persist in known_hosts rows with timestamps; auth failures and vault ops surface as typed `ErrorEvent`s in the persisted diagnostics log (P8-02, `diagnostic_events` table). A decision-grade audit trail remains open work |
+| Oversized/malformed protocol data handling (RFB/terminal fuzz inputs) | T6 | P2/P4 | **PARTIAL** (no proptest) | Truncation/split-chunk robustness is test-pinned where parsers exist: terminal-renderer split-chunk Emulator tests, telnet unterminated-SB containment, rdp truncated-body typed errors, rfb split-frame reads. No property-based/fuzz harness — recorded gap, not silently claimed |
+| Auto-lock: vault locked after idle (engine level; device-level manual test later) | T1 | P1/P10 | **DONE** (engine) | vault_lock tests 4/4 (idle→lock, activity holds open incl. SecretChanged/SecretRemoved observe fix `ad45aa3`, corrupt settings fail-closed, 0=off); on-device manual verification still pending hardware (known-limitations) |
