@@ -148,12 +148,16 @@ object Core {
      *  Failure raises `CoreException`; when the JNI throw itself failed
      *  (exception swallowed, no pending exception on return), the real
      *  Rust message is fetched via `nativeLastError()` so diagnostics
-     *  never degrade to a bare "core init failed". */
+     *  never degrade to a bare "core init failed". Idempotent: after
+     *  `recreate()` (startup error-screen Retry) a live runtime reports
+     *  "core already initialized" — that is success, not failure. */
     fun init(dataDir: String) {
         val handle = nativeInit(dataDir)
         if (handle == 0L) {
-            val detail = nativeLastError() ?: "core init failed"
-            throw CoreException(detail)
+            when (val detail = nativeLastError()) {
+                "core already initialized" -> Unit
+                else -> throw CoreException(detail ?: "core init failed")
+            }
         }
     }
 
