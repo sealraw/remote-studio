@@ -1,4 +1,4 @@
-name: Build Debug APK
+name: Android CI
 on:
   push:
     branches: [main]
@@ -30,3 +30,36 @@ jobs:
           path: apps/android/app/build/outputs/apk/debug/app-debug.apk
       - name: Rust tests
         run: cargo test --workspace --quiet -- --test-threads=4
+
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - name: Accept Android licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: 'aarch64-linux-android,x86_64-linux-android' }
+      - uses: Swatinem/rust-cache@v2
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: Build native libs (release)
+        run: cargo ndk -t arm64-v8a -t x86_64 -o apps/android/app/src/main/jniLibs build --release
+      - name: Build signed release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          cd apps/android
+          ./gradlew assembleRelease --no-daemon
+      - name: Verify APK signature
+        run: |
+          $ANDROID_HOME/build-tools/36.1.0/apksigner verify --print-certs apps/android/app/build/outputs/apk/release/app-release.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-studio-release
+          path: apps/android/app/build/outputs/apk/release/app-release.apk
