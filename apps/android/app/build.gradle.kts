@@ -15,8 +15,8 @@ android {
         applicationId = "dev.remotestudio.app"
         minSdk = 26      // D-010
         targetSdk = 36   // D-010
-        versionCode = 2
-        versionName = "0.10.1" // startup-crash fix (restored super.onCreate) + crash-safe startup
+        versionCode = 3
+        versionName = "0.10.2" // init error passthrough (CoreException name + nativeLastError)
     }
 
     signingConfigs {

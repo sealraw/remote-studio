@@ -7,6 +7,12 @@ import org.json.JSONObject
  * Kotlin surface over the Rust core (libremote_studio_core.so).
  * Pure orchestration boundary: no business logic here (docs/01-architecture/android-integration.md).
  */
+/** Thrown by the JNI bridge when a core call fails; message carries the
+ *  Rust AppError text. TOP-LEVEL on purpose: the Rust side throws by JVM
+ *  name `dev/remotestudio/core/CoreException`, which only resolves for a
+ *  top-level class (nested would be `Core$CoreException`). */
+class CoreException(message: String) : Exception(message)
+
 object Core {
     // v0.10.1: load is diagnostic-only here; first real use is Core.init()
     // in MainActivity.onCreate, which reports failures to the startup
@@ -21,9 +27,6 @@ object Core {
     @Volatile
     var libraryLoaded: Boolean = false
         private set
-
-    /** Thrown by JNI when a core call fails; message carries the AppError text. */
-    class CoreException(message: String) : Exception(message)
 
     private external fun nativeInit(dataDir: String): Long
     private external fun nativeClose()
@@ -141,11 +144,21 @@ object Core {
     external fun sftpEditOpen(profileId: String, path: String): String?
     external fun sftpEditSave(profileId: String, content: String, conflict: String): String?
 
-    /** Initializes the core runtime against the app-private data dir. */
+    /** Initializes the core runtime against the app-private data dir.
+     *  Failure raises `CoreException`; when the JNI throw itself failed
+     *  (exception swallowed, no pending exception on return), the real
+     *  Rust message is fetched via `nativeLastError()` so diagnostics
+     *  never degrade to a bare "core init failed". */
     fun init(dataDir: String) {
         val handle = nativeInit(dataDir)
-        check(handle != 0L) { "core init failed" }
+        if (handle == 0L) {
+            val detail = nativeLastError() ?: "core init failed"
+            throw CoreException(detail)
+        }
     }
+
+    /** Last Rust-side error message (cleared by nativeInit and on read). */
+    private external fun nativeLastError(): String?
 
     /** Releases the runtime; sessions are DB-recoverable per design. */
     fun close() = nativeClose()

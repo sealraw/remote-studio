@@ -28,8 +28,35 @@ pub(crate) fn take_runtime() -> app_errors::AppResult<SharedRuntime> {
         })
 }
 
+/// Last message passed to `throw()`, so a JVM-side fallback can fetch the
+/// real Rust error text when the exception itself could not be thrown (bad
+/// class name, OOM in NewStringUTF, …). Read via `Core.nativeLastError()`.
+pub(crate) static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
 pub(crate) fn throw(env: &mut JNIEnv, msg: &str) {
+    *LAST_ERROR
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(msg.to_string());
     let _ = env.throw_new("dev/remotestudio/core/CoreException", msg);
+}
+
+/// Returns (and clears) the last thrown message; null when none pending.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_nativeLastError<
+    'local,
+>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass,
+) -> JString<'local> {
+    let msg = LAST_ERROR
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
+    match msg {
+        Some(m) => jstring_from(env, &m),
+        None => null_jstring(),
+    }
 }
 
 /// Throws `msg` AND publishes the raised error to the diagnostics bus (P8-02).
@@ -64,6 +91,10 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_nativeInit(
     _class: JClass,
     data_dir: JString,
 ) -> jlong {
+    LAST_ERROR
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
     let dir: String = match env.get_string(&data_dir) {
         Ok(s) => s.to_string_lossy().into_owned(),
         Err(_) => {

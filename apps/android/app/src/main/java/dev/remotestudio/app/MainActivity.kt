@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
                 check(Core.libraryLoaded) { "libremote_studio_core.so failed to load (ABI/device?)" }
             },
             "core init (db migrate + vault)" to {
-                Core.init(getExternalFilesDir(null)?.absolutePath ?: filesDir.absolutePath)
+                Core.init(filesDir.absolutePath)
             },
             "notification channel" to { createMonitorChannel() },
             "notification permission" to {
