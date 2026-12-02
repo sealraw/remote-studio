@@ -56,7 +56,7 @@ import kotlinx.coroutines.withContext
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        Core.init(getExternalFilesDir(null)?.absolutePath ?: filesDir.absolutePath)
+        super.onCreate(savedInstanceState)
         createMonitorChannel()
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)

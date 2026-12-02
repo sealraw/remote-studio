@@ -8,8 +8,11 @@ import org.json.JSONObject
  * Pure orchestration boundary: no business logic here (docs/01-architecture/android-integration.md).
  */
 object Core {
+    // v0.10.1: load is diagnostic-only here; first real use is Core.init()
+    // in MainActivity.onCreate, which reports failures to the startup
+    // error screen (StartupGuard) instead of crashing the process.
     init {
-        System.loadLibrary("remote_studio_core")
+        runCatching { System.loadLibrary("remote_studio_core") }
     }
 
     /** Thrown by JNI when a core call fails; message carries the AppError text. */
