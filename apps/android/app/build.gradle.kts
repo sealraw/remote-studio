@@ -1,3 +1,6 @@
+import java.util.Base64
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -13,12 +16,48 @@ android {
         minSdk = 26      // D-010
         targetSdk = 36   // D-010
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "0.10.0" // Phase 10 first signed release
+    }
+
+    signingConfigs {
+        create("release") {
+            // Keystore material never lives in the repo (apps/android/.gitignore).
+            // CI: all four ANDROID_KEYSTORE_* env vars (GitHub Secrets); the base64
+            // keystore is decoded to <gradle root>/remote-studio-release.keystore.
+            // Local: apps/android/keystore.properties (git-ignored, same keys).
+            val envNames = listOf(
+                "ANDROID_KEYSTORE_BASE64", "ANDROID_KEYSTORE_PASSWORD",
+                "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD",
+            )
+            val env = envNames.associateWith { System.getenv(it) }
+            val envSigning = env.values.all { !it.isNullOrEmpty() }
+            val partialEnv = env.values.any { !it.isNullOrEmpty() } && !envSigning
+            check(!partialEnv) { "Release signing: set ALL of $envNames (GitHub Secrets) or none" }
+            val props = Properties().apply {
+                val f = rootProject.file("keystore.properties")
+                if (f.exists()) f.inputStream().use { load(it) }
+            }
+            if (envSigning) {
+                val ks = rootProject.file("remote-studio-release.keystore")
+                if (!ks.exists()) ks.writeBytes(Base64.getDecoder().decode(env.getValue("ANDROID_KEYSTORE_BASE64")))
+                storeFile = ks
+                storePassword = env.getValue("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = env.getValue("ANDROID_KEY_ALIAS")
+                keyPassword = env.getValue("ANDROID_KEY_PASSWORD")
+            } else if (props.getProperty("storeFile") != null) {
+                storeFile = rootProject.file(props.getProperty("storeFile"))
+                storePassword = props.getProperty("storePassword")
+                keyAlias = props.getProperty("keyAlias")
+                keyPassword = props.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            // Unsigned fallback only when no signing material is configured at all.
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
