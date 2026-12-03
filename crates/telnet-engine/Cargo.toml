@@ -12,3 +12,4 @@ tokio = { workspace = true, features = ["net", "rt", "macros", "io-util", "sync"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }
+socket2 = "0.6"

@@ -261,10 +261,19 @@ async fn subnegotiation_naws_is_sent_with_real_size_and_never_leaks() {
 
 #[tokio::test]
 async fn refused_dial_is_connect_failed_and_closed_event_on_eof() {
-    // Honest typed error: nothing listens on this port.
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = l.local_addr().unwrap().port();
-    drop(l);
+    // Honest typed error: nothing LISTENS on this port. The port is claimed
+    // by a bound-but-never-listening socket, so no other test can steal it
+    // in the window between claim and dial (a plain bind+drop recycles the
+    // port into the ephemeral pool and a parallel test has been observed
+    // winning it on CI, making the dial connect and the assert fail with
+    // `left: None`). The kernel answers SYN with RST → deterministic
+    // ECONNREFUSED.
+    let stub = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)
+        .expect("stub socket");
+    let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+    stub.bind(&addr.into()).expect("bind ephemeral port");
+    let port = stub.local_addr().unwrap().as_socket().unwrap().port();
+    let _keep = stub; // held for the whole test: port stays unlistened+unstealable
     let r = NvtSession::connect(&format!("127.0.0.1:{port}"), Duration::from_millis(400)).await;
     assert_eq!(
         r.err().map(|e| e.code),
