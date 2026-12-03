@@ -115,10 +115,26 @@ mod tests {
 
     #[tokio::test]
     async fn scan_finds_open_listener_in_range() {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let open_port = l.local_addr().unwrap().port();
-        let base = open_port.saturating_sub(5).max(1);
-        let top = open_port.saturating_add(5);
+        // Deterministic isolation BY CONSTRUCTION: bind OUTSIDE the kernel's
+        // ephemeral port range. Every other test in this workspace binds
+        // 127.0.0.1:0, so foreign listeners can only ever land INSIDE the
+        // ephemeral range — an adjacent-port collision in our window is
+        // impossible (the reservation+retry scheme tried first is not
+        // enough: the sequential allocator hands the same neighboring block
+        // to every racing test, so retries keep colliding).
+        let (eph_bottom, eph_top) = ephemeral_port_range();
+        let (base, top) = if eph_top <= u16::MAX - 16 {
+            (eph_top + 6, eph_top + 16)
+        } else if eph_bottom >= 1041 {
+            (eph_bottom - 16, eph_bottom - 6)
+        } else {
+            panic!("no collision-free port zone outside ephemeral {eph_bottom}..={eph_top}");
+        };
+        let open_port = base + 5; // middle of the scanned window
+        let l = tokio::net::TcpListener::bind(("127.0.0.1", open_port))
+            .await
+            .unwrap();
+        assert_eq!(l.local_addr().unwrap().port(), open_port);
         let res = scan_range("127.0.0.1", base, top, 8, Duration::from_millis(300))
             .await
             .unwrap();
@@ -126,6 +142,17 @@ mod tests {
         let open: Vec<_> = res.iter().filter(|s| s.open).collect();
         assert_eq!(open.len(), 1, "exactly the listener is open");
         assert_eq!(open[0].port, open_port);
+    }
+
+    /// Kernel ephemeral port range (Linux /proc). Panics honestly if
+    /// unreadable — the test's isolation depends on it.
+    fn ephemeral_port_range() -> (u16, u16) {
+        let raw = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+            .expect("read /proc ip_local_port_range (Linux)");
+        let mut it = raw.split_whitespace();
+        let bottom: u16 = it.next().expect("bottom port").parse().expect("u16");
+        let top: u16 = it.next().expect("top port").parse().expect("u16");
+        (bottom, top)
     }
 
     #[tokio::test]
