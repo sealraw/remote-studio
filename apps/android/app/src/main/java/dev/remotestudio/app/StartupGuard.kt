@@ -85,6 +85,12 @@ object StartupGuard {
         }
     }
 
+    /** Appends a failed step to the in-memory report + crash.log. */
+    private fun record(step: Step) {
+        failures = failures + step
+        appendToLog("startup step failed: ${step.name}\n${step.error}")
+    }
+
     fun failed(): Boolean = failures.isNotEmpty()
 
     /** Trimmed report shown on the error screen and written to crash.log. */
@@ -98,14 +104,20 @@ object StartupGuard {
             append("\nsteps failed: ${failures.size}")
         }
         val body = failures.mapIndexed { i, f ->
-            "\n\n[${i + 1}] step: ${f.name}\n${f.error.javaClass.name}: ${f.error.message}\n${trace(f.error)}"
+            "\n\n[${i + 1}] step: ${f.name}\n${f.error.javaClass.name}: ${f.error.message}\n${trace(f.error, 12)}"
         }.joinToString("")
-        return header + body
+        // v0.10.3: the Rust-side substep trace (dataDir/init.log) — shows
+        // exactly which init component failed and with what error.
+        val initLog = ctx?.let { readInitLog(it) } ?: ""
+        val initSection = if (initLog.isNotEmpty()) "\n\n--- init.log ---\n$initLog" else ""
+        return header + body + initSection
     }
 
-    private fun record(step: Step) {
-        failures = failures + step
-        appendToLog("${Instant.now()} step=${step.name}\n${step.error.javaClass.name}: ${step.error.message}\n${trace(step.error)}")
+    /** Full contents of filesDir/init.log (Rust init substep trace). */
+    fun readInitLog(ctx: Context): String = try {
+        File(ctx.filesDir, "init.log").readText().take(4000)
+    } catch (_: Throwable) {
+        ""
     }
 
     private fun appendToLog(text: String) {

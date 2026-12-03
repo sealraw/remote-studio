@@ -28,7 +28,9 @@ object Core {
     var libraryLoaded: Boolean = false
         private set
 
-    private external fun nativeInit(dataDir: String): Long
+    /** null = success; non-null = error text ("core already initialized"
+     *  is the retry-sentinel = success). Never throws. */
+    private external fun nativeInit(dataDir: String): String?
     private external fun nativeClose()
 
     external fun coreVersion(): String
@@ -145,19 +147,17 @@ object Core {
     external fun sftpEditSave(profileId: String, content: String, conflict: String): String?
 
     /** Initializes the core runtime against the app-private data dir.
-     *  Failure raises `CoreException`; when the JNI throw itself failed
-     *  (exception swallowed, no pending exception on return), the real
-     *  Rust message is fetched via `nativeLastError()` so diagnostics
-     *  never degrade to a bare "core init failed". Idempotent: after
-     *  `recreate()` (startup error-screen Retry) a live runtime reports
-     *  "core already initialized" — that is success, not failure. */
+     *  v0.10.3 contract: nativeInit RETURNS the error text instead of
+     *  throwing — a pending JNI exception at return made every fallback
+     *  read fail (JNI calls are restricted while an exception is pending),
+     *  which is how real messages got replaced by the generic
+     *  "core init failed". "core already initialized" after recreate()
+     *  (startup error-screen Retry) is success, not failure. */
     fun init(dataDir: String) {
-        val handle = nativeInit(dataDir)
-        if (handle == 0L) {
-            when (val detail = nativeLastError()) {
-                "core already initialized" -> Unit
-                else -> throw CoreException(detail ?: "core init failed")
-            }
+        when (val result = nativeInit(dataDir)) {
+            null -> Unit
+            "core already initialized" -> Unit
+            else -> throw CoreException(result)
         }
     }
 

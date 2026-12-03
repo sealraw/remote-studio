@@ -34,25 +34,18 @@ pub(crate) fn take_runtime() -> app_errors::AppResult<SharedRuntime> {
 pub(crate) static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
 pub(crate) fn throw(env: &mut JNIEnv, msg: &str) {
-    *LAST_ERROR
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = Some(msg.to_string());
+    *LAST_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = Some(msg.to_string());
     let _ = env.throw_new("dev/remotestudio/core/CoreException", msg);
 }
 
 /// Returns (and clears) the last thrown message; null when none pending.
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_dev_remotestudio_core_Core_nativeLastError<
-    'local,
->(
+pub extern "system" fn Java_dev_remotestudio_core_Core_nativeLastError<'local>(
     env: &mut JNIEnv<'local>,
     _class: JClass,
 ) -> JString<'local> {
-    let msg = LAST_ERROR
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .take();
+    let msg = LAST_ERROR.lock().unwrap_or_else(|p| p.into_inner()).take();
     match msg {
         Some(m) => jstring_from(env, &m),
         None => null_jstring(),
@@ -83,38 +76,44 @@ pub(crate) fn jstring_from<'local>(env: &mut JNIEnv<'local>, s: &str) -> JString
     }
 }
 
-/// Starts the core runtime against `dataDir`. Returns a handle (> 0).
+/// Starts the core runtime against `dataDir`. Returns null on success;
+/// on failure returns the error TEXT (never throws — a pending exception
+/// breaks every subsequent JNI call, including diagnostics fetches).
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_dev_remotestudio_core_Core_nativeInit(
-    env: &mut JNIEnv,
+pub extern "system" fn Java_dev_remotestudio_core_Core_nativeInit<'local>(
+    env: &mut JNIEnv<'local>,
     _class: JClass,
     data_dir: JString,
-) -> jlong {
-    LAST_ERROR
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .take();
+) -> JString<'local> {
+    LAST_ERROR.lock().unwrap_or_else(|p| p.into_inner()).take();
     let dir: String = match env.get_string(&data_dir) {
         Ok(s) => s.to_string_lossy().into_owned(),
         Err(_) => {
-            throw(env, "nativeInit: bad dataDir string");
-            return 0;
+            return jstring_from(env, "core init failed: nativeInit: bad dataDir string");
         }
     };
     let mut slot = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
     if slot.is_some() {
-        throw(env, "core already initialized");
-        return 0;
+        // Caller (error-screen retry) treats this exact text as success.
+        return jstring_from(env, "core already initialized");
     }
     match Runtime::init(&dir) {
         Ok(rt) => {
             *slot = Some(Arc::new(rt));
-            1
+            // Success: return null — Kotlin treats null as "no error".
+            null_jstring()
         }
         Err(e) => {
-            throw(env, &format!("core init failed: {e}"));
-            0
+            // v0.10.3: return the error TEXT directly instead of throwing.
+            // A pending exception at return made the Kotlin-side fallback
+            // (`nativeLastError`) unusable (JNI calls fail while an
+            // exception is pending) and was how the real message got
+            // replaced by the generic "core init failed". Kotlin treats a
+            // non-null return as the error and raises CoreException itself.
+            let msg = format!("core init failed: {e:?}");
+            *LAST_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = Some(msg.clone());
+            jstring_from(env, &msg)
         }
     }
 }
