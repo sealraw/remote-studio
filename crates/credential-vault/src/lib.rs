@@ -73,7 +73,10 @@ impl Vault {
         let header = match repo.load_header() {
             Ok(Some(h)) => h,
             Ok(None) => return VaultStatus::Uninitialized,
-            Err(_) => return VaultStatus::Locked,
+            Err(e) => {
+                eprintln!("PQ status load_header ERR class={:?} msg={}", e.code, e);
+                return VaultStatus::Locked;
+            }
         };
         let state = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         if state.key.is_some() && state.header.as_ref() == Some(&header) {

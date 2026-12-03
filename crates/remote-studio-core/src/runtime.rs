@@ -281,14 +281,25 @@ impl Runtime {
             .try_into()
             .map_err(|_| AppError::new(app_errors::ErrorCode::VaultIntegrity, "bad stored salt"))?;
         let provider = credential_vault::provider::PassphraseKeyProvider::with_salt(secret, salt);
-        self.vault.open(&provider)
+        self.vault.open(&provider)?;
+        // Unlocking IS vault activity: start the auto-lock idle window
+        // here. Without this, the idle clock still carries the pre-lock
+        // timestamp, so the first ≤1 s tick re-locks a just-unlocked vault
+        // (auto-lock fired while backgrounded → user returns, unlocks →
+        // locked again within a second). Caught as CI flake in
+        // vault_auto_lock::activity_resets_idle_deadline.
+        self.vault_auto_lock.note_activity();
+        Ok(())
     }
 
     /// Creates the vault with a passphrase. Fails if one already exists.
     pub fn vault_create(&self, passphrase: &str) -> AppResult<()> {
         let provider =
             credential_vault::provider::PassphraseKeyProvider::new(secrecy_passphrase(passphrase))?;
-        self.vault.create(&provider)
+        self.vault.create(&provider)?;
+        // Creating the vault unlocks it: same idle-window reset as unlock.
+        self.vault_auto_lock.note_activity();
+        Ok(())
     }
 
     /// Subscribes to all event categories (single stream for the UI eventPump).

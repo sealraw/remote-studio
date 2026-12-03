@@ -17,6 +17,9 @@ pub struct VaultAutoLock {
     settings: settings_engine::SettingsEngine,
     last_activity_ms: AtomicU64,
     spawned: AtomicBool,
+    /// Test seam: when true the background ticker skips its tick so
+    /// timing assertions run deterministically via manual `tick()` calls.
+    ticker_paused: AtomicBool,
     observing: AtomicBool,
 }
 
@@ -30,6 +33,7 @@ impl VaultAutoLock {
             settings,
             last_activity_ms: AtomicU64::new(now_ms()),
             spawned: AtomicBool::new(false),
+            ticker_paused: AtomicBool::new(false),
             observing: AtomicBool::new(false),
         }
     }
@@ -38,6 +42,16 @@ impl VaultAutoLock {
     pub fn note_activity(&self) {
         self.last_activity_ms
             .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Test seam: pauses/resumes the background ticker. While paused the
+    /// spawned thread still runs but skips `tick()`, so wall-clock assertions
+    /// never race the ticker; tests drive the deadline via exposed `tick()`.
+    /// Symmetric with `force_idle_for` (same seam class). Manual `tick()`
+    /// calls are unaffected.
+    pub fn set_ticker_paused(&self, paused: bool) {
+        self.ticker_paused
+            .store(paused, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Starts the 1 s ticker. Idempotent: a second call is a no-op.
@@ -50,7 +64,9 @@ impl VaultAutoLock {
             .name("vault-auto-lock".into())
             .spawn(move || loop {
                 std::thread::sleep(Duration::from_secs(1));
-                me.tick();
+                if !me.ticker_paused.load(Ordering::SeqCst) {
+                    me.tick();
+                }
             })
             .expect("spawn vault auto-lock thread");
     }
