@@ -31,7 +31,6 @@ object Core {
     /** null = success; non-null = error text ("core already initialized"
      *  is the retry-sentinel = success). Never throws. */
     private external fun nativeInit(dataDir: String): String?
-    private external fun nativeClose()
 
     external fun coreVersion(): String
     external fun settingsGet(id: String): String?
@@ -163,9 +162,6 @@ object Core {
 
     /** Last Rust-side error message (cleared by nativeInit and on read). */
     private external fun nativeLastError(): String?
-
-    /** Releases the runtime; sessions are DB-recoverable per design. */
-    fun close() = nativeClose()
 
     /** Profile summary row from profileList(). */
     data class Profile(

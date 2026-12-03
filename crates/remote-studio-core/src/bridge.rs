@@ -118,23 +118,6 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_nativeInit<'local>(
     }
 }
 
-/// Releases the runtime (process teardown; sessions are DB-recoverable).
-#[cfg(target_os = "android")]
-#[no_mangle]
-pub extern "system" fn Java_dev_remotestudio_core_Core_nativeClose(
-    _env: &mut JNIEnv,
-    _class: JClass,
-) {
-    // Reset EVERYTHING cached from the dying runtime: a stale PUMP_RX
-    // receiver is bound to the closed bus (eventPump would drain nothing
-    // forever), and stale MONITOR/AUTOMATION Arcs keep serving services
-    // dialing with the old Vault/Db clones.
-    *RUNTIME.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    *PUMP_RX.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    *MONITOR.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    *AUTOMATION.lock().unwrap_or_else(|p| p.into_inner()) = None;
-}
-
 /// `coreVersion(): String`
 #[cfg(target_os = "android")]
 #[no_mangle]

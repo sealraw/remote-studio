@@ -15,8 +15,8 @@ android {
         applicationId = "dev.remotestudio.app"
         minSdk = 26      // D-010
         targetSdk = 36   // D-010
-        versionCode = 4
-        versionName = "0.10.3" // init substep trace (init.log) + error-text return contract
+        versionCode = 5
+        versionName = "0.10.4" // runtime = process lifetime; honest vault error screen + copy
     }
 
     signingConfigs {

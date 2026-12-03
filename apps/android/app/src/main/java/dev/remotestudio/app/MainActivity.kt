@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -99,11 +100,13 @@ class MainActivity : ComponentActivity() {
         super.onUserInteraction()
         StartupGuard.safe("onUserInteraction noteVaultActivity") { Core.noteVaultActivity() }
     }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        StartupGuard.safe("onDestroy close") { Core.close() }
-    }
+    // v0.10.4: the core runtime lives for the whole PROCESS, never closed
+    // from the activity lifecycle. Closing in onDestroy broke recreate():
+    // the NEW activity runs onCreate→init→compose BEFORE the old one's
+    // onDestroy, so the close emptied the runtime slot under the new
+    // instance (on-device v0.10.3: AppRoot rendered, then vaultStatus()
+    // returned -1 → blank screen). The OS owns process teardown; sessions
+    // are DB-recoverable per design.
 }
 
 /// P8-05 `general.theme` consumer: `system|light|dark` selects the
@@ -292,10 +295,18 @@ private fun AppRoot() {
 @Composable
 private fun AppRootContent() {
     var vaultStatus by remember { mutableStateOf(-1) }
+    var vaultError by remember { mutableStateOf<String?>(null) }
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     val activity = androidx.compose.ui.platform.LocalContext.current as MainActivity
     LaunchedEffect(Unit) {
-        vaultStatus = runCatching { Core.vaultStatus() }.getOrDefault(-1)
+        // v0.10.4: no runCatching-swallow here — a thrown JNI error IS the
+        // diagnostic; show its class+message on the vault error screen
+        // instead of silently degrading to -1.
+        try {
+            vaultStatus = Core.vaultStatus()
+        } catch (t: Throwable) {
+            vaultError = "${t.javaClass.name}: ${t.message}"
+        }
     }
 
     // P7-05: pull the core's event bus (monitor alerts) and surface opens /
@@ -309,6 +320,14 @@ private fun AppRootContent() {
         }
     }
     when {
+        vaultStatus < 0 || vaultError != null -> VaultErrorScreen(
+            status = vaultStatus,
+            detail = vaultError ?: "vaultStatus() returned $vaultStatus (runtime slot empty or JNI error)",
+            onRetry = {
+                vaultError = null
+                vaultStatus = runCatching { Core.vaultStatus() }.getOrDefault(-1)
+            },
+        )
         vaultStatus == 2 -> UnlockScreen { vaultStatus = 1 }
         vaultStatus == 0 -> CreateVaultScreen { vaultStatus = 1 }
         vaultStatus == 1 -> when (val s = screen) {
@@ -357,7 +376,56 @@ private fun AppRootContent() {
                 onClose = { screen = Screen.Profiles },
             )
         }
-        else -> Text("core error: vault status $vaultStatus")
+        else -> Text("core error: unexpected vault status $vaultStatus") // unreachable: <0 handled above
+    }
+}
+
+/** v0.10.4: honest failure surface when the core runtime is unusable
+ *  (vaultStatus() threw or returned < 0). Shows the exception class +
+ *  message and the Rust init substep trace (filesDir/init.log) — full
+ *  text, scrollable and selectable, with one-tap copy for the report. */
+@Composable
+private fun VaultErrorScreen(status: Int, detail: String, onRetry: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            "Core error (vault status $status)",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.error,
+        )
+        SelectionContainer {
+            Text(
+                detail,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        val initLog = StartupGuard.readInitLog(context)
+        if (initLog.isNotEmpty()) {
+            Text("init.log:", style = MaterialTheme.typography.titleSmall)
+            SelectionContainer {
+                Text(initLog, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                val report = buildString {
+                    append("Core error (vault status $status)\n")
+                    append(detail).append("\n")
+                    if (initLog.isNotEmpty()) append("--- init.log ---\n").append(initLog)
+                }
+                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                    as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("core error", report))
+                Toast.makeText(context, "Detail tersalin", Toast.LENGTH_SHORT).show()
+            }) { Text("Salin detail") }
+            OutlinedButton(onClick = onRetry) { Text("Coba lagi") }
+        }
     }
 }
 
