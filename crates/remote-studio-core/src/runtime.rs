@@ -9,6 +9,7 @@ use connection_manager::{ConnectionManager, EngineRegistry, Lifecycle, Reconnect
 use credential_vault::{Vault, VaultStatus};
 use settings_engine::SettingsEngine;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Handle id for the singleton runtime across the JNI boundary.
 pub type RuntimeHandle = u64;
@@ -32,16 +33,42 @@ pub struct Runtime {
 impl Runtime {
     /// Opens (or creates) the app database under `data_dir` and wires services.
     pub fn init(data_dir: &str) -> AppResult<Self> {
-        std::fs::create_dir_all(data_dir).map_err(|e| {
-            AppError::new(app_errors::ErrorCode::Internal, format!("data dir: {e}"))
-        })?;
-        let db = Db::open(std::path::Path::new(data_dir).join("remote-studio.db"))?;
+        // v0.10.3: verbose init tracing to <data_dir>/init.log (plain
+        // std::fs, independent of db/bus health) — each substep logs ok/ERR
+        // with the error's Debug format so an on-device failure names the
+        // exact component instead of a bare "core init failed".
+        crate::init_trace::begin(data_dir);
+        let t0 = Instant::now();
+        let r = std::fs::create_dir_all(data_dir).map_err(|e| {
+            AppError::new(app_errors::ErrorCode::Internal, format!("data dir: {e:?}"))
+        });
+        crate::init_trace::step(
+            "create_dir_all",
+            &r.as_ref().map(|_| ()).map_err(|e| format!("{e:?}")),
+            t0.elapsed(),
+        );
+        r?;
+        let t1 = Instant::now();
+        let db = Db::open(std::path::Path::new(data_dir).join("remote-studio.db"));
+        crate::init_trace::step(
+            "db open (pragmas WAL/FK/sync + integrity + migrations)",
+            &db.as_ref().map(|_| ()).map_err(|e| format!("{e:?}")),
+            t1.elapsed(),
+        );
+        let db = db?;
         let bus = EventBus::new();
+        let t2 = Instant::now();
         let settings = SettingsEngine::new(
             db.clone(),
             bus.clone(),
             crate::settings_defs::builtin_defs(),
-        )?;
+        );
+        crate::init_trace::step(
+            "settings engine",
+            &settings.as_ref().map(|_| ()).map_err(|e| format!("{e:?}")),
+            t2.elapsed(),
+        );
+        let settings = settings?;
         let vault = Arc::new(Vault::new(db.clone(), bus.clone()));
         // Real engines register here at startup; ssh-engine is the first
         // (P2-01). Additional protocols register as their milestones land.
@@ -64,6 +91,7 @@ impl Runtime {
         }));
         crate::rdp::set_shared_rdp_service(rdp_service.clone());
         let registry = connection_manager::SessionRegistry::new(bus.clone(), 0);
+        let t3 = Instant::now();
         let manager = ConnectionManager::new(
             db.clone(),
             bus.clone(),
@@ -73,7 +101,13 @@ impl Runtime {
                 auto_reconnect: true,
             },
             ReconnectPolicy::default(),
-        )?;
+        );
+        crate::init_trace::step(
+            "connection manager",
+            &manager.as_ref().map(|_| ()).map_err(|e| format!("{e:?}")),
+            t3.elapsed(),
+        );
+        let manager = manager?;
         let tunnel_manager = Arc::new(tunnel_manager::TunnelManager::new(db.clone()));
         // Monitor service (P7-01). ONE service per runtime: it owns the
         // parked per-profile SSH handles, so rebuilding it per getter call
@@ -101,6 +135,33 @@ impl Runtime {
         ));
         vault_auto_lock.observe(bus.clone());
         vault_auto_lock.spawn();
+        // v0.10.3 on-device probe: prove the db can WRITE (two real
+        // transactions: set + reset of `general.theme` at its own default —
+        // state unchanged). The real on-device risk is WAL/-shm mmap on
+        // app-writable storage; this fails loudly here.
+        let t4 = Instant::now();
+        let probe = settings
+            .set(
+                settings_engine::Scope::Global,
+                settings_engine::ScopeKey::Profile(String::new()),
+                "general.theme",
+                &serde_json::json!({"t":"enum","v":"system"}),
+            )
+            .and_then(|_| {
+                settings
+                    .reset(
+                        settings_engine::Scope::Global,
+                        settings_engine::ScopeKey::Profile(String::new()),
+                        "general.theme",
+                    )
+                    .map(|_| ())
+            });
+        crate::init_trace::step(
+            "db write probe (set+reset general.theme)",
+            &probe.map_err(|e| format!("{e:?}")),
+            t4.elapsed(),
+        );
+        crate::init_trace::ok("init end", t0.elapsed());
         Ok(Self {
             db,
             bus,

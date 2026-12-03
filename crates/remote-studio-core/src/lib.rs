@@ -10,6 +10,7 @@ pub mod automation {
     pub use automation_engine::{AutomationService, RunResult, MAX_OUTPUT_BYTES};
 }
 pub mod diagnostics;
+pub mod init_trace;
 pub mod monitor;
 pub mod rdp;
 pub mod runtime;
