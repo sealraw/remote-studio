@@ -86,25 +86,56 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_nativeInit<'local>(
     _class: JClass,
     data_dir: JString,
 ) -> JString<'local> {
-    LAST_ERROR.lock().unwrap_or_else(|p| p.into_inner()).take();
+    eprintln!("RS-RUST: nativeInit entered");
     let dir: String = match env.get_string(&data_dir) {
         Ok(s) => s.to_string_lossy().into_owned(),
         Err(_) => {
             return jstring_from(env, "core init failed: nativeInit: bad dataDir string");
         }
     };
+    // v0.10.5: durable per-call diagnostics in <dataDir>/init.log. The
+    // outcome line distinguishes on device: init never ran (no [jni] row),
+    // init ran and failed ([jni] init_failed + [init] ERR rows), init ok
+    // but vaultStatus still -1 ([jni] init_ok present → slot emptied
+    // somewhere else / JVM-side issue, not an init failure).
+    // begin() here (not only inside Runtime::init) guarantees the entry
+    // row lands even when init itself crashes before its own begin().
+    crate::init_trace::begin(&dir);
+    crate::init_trace::note(&format!(
+        "[jni] nativeInit entry ts={}s thread={:?}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        std::thread::current().name().unwrap_or("?")
+    ));
     let mut slot = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    eprintln!("RS-RUST: nativeInit dir={dir} slot_filled={}", slot.is_some());
     if slot.is_some() {
+        eprintln!("RS-RUST: nativeInit outcome=slot_already_filled");
+        crate::init_trace::note(&format!(
+            "[jni] nativeInit outcome=slot_already_filled thread={:?}",
+            std::thread::current().name().unwrap_or("?")
+        ));
         // Caller (error-screen retry) treats this exact text as success.
         return jstring_from(env, "core already initialized");
     }
     match Runtime::init(&dir) {
         Ok(rt) => {
             *slot = Some(Arc::new(rt));
+            eprintln!("RS-RUST: nativeInit outcome=init_ok");
+            crate::init_trace::note(&format!(
+                "[jni] nativeInit outcome=init_ok ts={}s",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0)
+            ));
             // Success: return null — Kotlin treats null as "no error".
             null_jstring()
         }
         Err(e) => {
+            eprintln!("RS-RUST: nativeInit outcome=init_failed err={e:?}");
             // v0.10.3: return the error TEXT directly instead of throwing.
             // A pending exception at return made the Kotlin-side fallback
             // (`nativeLastError`) unusable (JNI calls fail while an
@@ -112,6 +143,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_nativeInit<'local>(
             // replaced by the generic "core init failed". Kotlin treats a
             // non-null return as the error and raises CoreException itself.
             let msg = format!("core init failed: {e:?}");
+            crate::init_trace::note(&format!("[jni] nativeInit outcome=init_failed err={msg}"));
             *LAST_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = Some(msg.clone());
             jstring_from(env, &msg)
         }

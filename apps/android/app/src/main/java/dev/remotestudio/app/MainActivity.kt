@@ -81,6 +81,11 @@ class MainActivity : ComponentActivity() {
             if (!started) {
                 StartupGuard.StartupErrorScreen(onRetry = { recreate() })
             } else {
+                // v0.10.5: StartupGuard.run() returned true — record it so
+                // AppRoot's vaultStatus() reads are gated on init success.
+                // Reading the runtime slot before init finished is exactly
+                // the -1 race this release diagnoses.
+                Core.initCalled = true
                 AppTheme {
                     AppRoot()
                 }
@@ -295,20 +300,44 @@ private fun AppRoot() {
 @Composable
 private fun AppRootContent() {
     var vaultStatus by remember { mutableStateOf(-1) }
-    var vaultError by remember { mutableStateOf<String?>(null) }
-    var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+    var read1 by remember { mutableStateOf("pending") } // v0.10.5 diagnostics
+    var read2 by remember { mutableStateOf("pending") }
+    var retryTick by remember { mutableIntStateOf(0) } // bumped by the error screen's retry
+    // v0.10.5: init gate — vaultStatus is only meaningful after core init
+    // succeeded. -1 before that is NOT a core error, it is "not ready yet"
+    // (the runtime slot is filled by Core.init in onCreate).
+    val inited = Core.initCalled
     val activity = androidx.compose.ui.platform.LocalContext.current as MainActivity
-    LaunchedEffect(Unit) {
-        // v0.10.4: no runCatching-swallow here — a thrown JNI error IS the
-        // diagnostic; show its class+message on the vault error screen
-        // instead of silently degrading to -1.
+    // v0.10.5 first-read protocol: read #1 immediately, read #2 after
+    // 500 ms — both recorded for the error screen. No runCatching-swallow:
+    // a thrown JNI error IS the diagnostic; show its class+message instead
+    // of silently degrading to -1. Read #2 agreeing non-negative is final;
+    // a disagreement or throw is itself the diagnostic shown on screen.
+    LaunchedEffect(inited, retryTick) {
+        if (!inited) return@LaunchedEffect
         try {
+            println("RS: AppRoot read#1 vaultStatus()")
             vaultStatus = Core.vaultStatus()
+            read1 = "ok: $vaultStatus"
         } catch (t: Throwable) {
-            vaultError = "${t.javaClass.name}: ${t.message}"
+            read1 = "THREW: ${t.javaClass.name}: ${t.message}"
+            vaultError = "read#1: ${t.javaClass.name}: ${t.message}"
+        }
+        kotlinx.coroutines.delay(500)
+        try {
+            println("RS: AppRoot read#2 vaultStatus()")
+            val second = Core.vaultStatus()
+            read2 = "ok: $second"
+            if (vaultStatus < 0 && second >= 0) {
+                vaultStatus = second // read#1 raced init; read#2 is authoritative
+            }
+        } catch (t: Throwable) {
+            read2 = "THREW: ${t.javaClass.name}: ${t.message}"
+            if (vaultError == null) {
+                vaultError = "read#2 after 500ms: ${t.javaClass.name}: ${t.message}"
+            }
         }
     }
-
     // P7-05: pull the core's event bus (monitor alerts) and surface opens /
     // closes as system notifications. Runs for the whole app lifetime.
     LaunchedEffect(Unit) {
@@ -320,12 +349,20 @@ private fun AppRootContent() {
         }
     }
     when {
-        vaultStatus < 0 || vaultError != null -> VaultErrorScreen(
+        inited && (vaultStatus < 0 || vaultError != null) -> VaultErrorScreen(
             status = vaultStatus,
-            detail = vaultError ?: "vaultStatus() returned $vaultStatus (runtime slot empty or JNI error)",
+            detail = vaultError
+                ?: "vaultStatus() returned $vaultStatus (runtime slot empty or JNI error)",
+            read1 = read1,
+            read2 = read2,
             onRetry = {
+                // v0.10.5: retry = re-run the exact first-read protocol
+                // (two reads 500 ms apart) instead of a single blind poll.
                 vaultError = null
-                vaultStatus = runCatching { Core.vaultStatus() }.getOrDefault(-1)
+                vaultStatus = -1
+                read1 = "pending"
+                read2 = "pending"
+                retryTick++
             },
         )
         vaultStatus == 2 -> UnlockScreen { vaultStatus = 1 }
@@ -336,7 +373,7 @@ private fun AppRootContent() {
                 onDiagnostics = { screen = Screen.Diagnostics },
                 onSettings = { screen = Screen.Settings },
                 onTerminal = { sid -> screen = Screen.Terminal(sid) },
-                refresh = { vaultStatus = Core.vaultStatus() },
+                refresh = { println("RS: AppRoot refresh vaultStatus()"); vaultStatus = Core.vaultStatus() },
             )
             is Screen.Profiles -> ProfilesScreen(
                 onOpen = { sid -> screen = Screen.Terminal(sid) },
@@ -380,13 +417,35 @@ private fun AppRootContent() {
     }
 }
 
-/** v0.10.4: honest failure surface when the core runtime is unusable
- *  (vaultStatus() threw or returned < 0). Shows the exception class +
- *  message and the Rust init substep trace (filesDir/init.log) — full
- *  text, scrollable and selectable, with one-tap copy for the report. */
+/** v0.10.5: honest failure surface when the core runtime is unusable
+ *  (vaultStatus() threw or returned < 0 after init succeeded). Full
+ *  diagnostics to separate the three candidate causes ON DEVICE:
+ *   - JNI throw → read#1/read#2 exception class+message (detail row),
+ *   - empty runtime slot → both reads return -1 with no throw while
+ *     init.log shows `[jni] nativeInit outcome=init_ok`,
+ *   - init never ran → init.log missing or without any [jni] row.
+ *  Plus: library load state, init gate flag, a live re-read (read#3),
+ *  nativeLastError (cleared by reads — captured at screen entry), and
+ *  the Rust-side trace filesDir/init.log. One-tap copy for the report. */
 @Composable
-private fun VaultErrorScreen(status: Int, detail: String, onRetry: () -> Unit) {
+private fun VaultErrorScreen(
+    status: Int,
+    detail: String,
+    read1: String,
+    read2: String,
+    onRetry: () -> Unit,
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    // Captured once per composition of this screen: nativeLastError is
+    // CLEARED on read, so every recomposition would otherwise drain it.
+    val lastErr = runCatching { Core.lastError() }.getOrNull()
+    val probe = runCatching { Core.vaultStatus() }
+    val probeText = probe.getOrNull()?.toString()
+        ?: "THREW: ${probe.exceptionOrNull()?.javaClass?.name}: ${probe.exceptionOrNull()?.message}"
+    val deviceLine = "device: android ${android.os.Build.VERSION.RELEASE} " +
+        "(API ${android.os.Build.VERSION.SDK_INT}), abi " +
+        "${android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "?"}, " +
+        "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -405,19 +464,52 @@ private fun VaultErrorScreen(status: Int, detail: String, onRetry: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
             )
         }
+        SelectionContainer {
+            Text(
+                buildString {
+                    append(deviceLine).append('\n')
+                    append("libraryLoaded: ${Core.libraryLoaded}\n")
+                    append("init called (inited flag): ${Core.initCalled}\n")
+                    append("vaultStatus read#1: $read1\n")
+                    append("vaultStatus read#2 (+500 ms): $read2\n")
+                    append("vaultStatus probe (read#3, now): $probeText\n")
+                    append("nativeLastError: ${lastErr ?: "(none pending)"}\n")
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Text("init.log:", style = MaterialTheme.typography.titleSmall)
         val initLog = StartupGuard.readInitLog(context)
         if (initLog.isNotEmpty()) {
-            Text("init.log:", style = MaterialTheme.typography.titleSmall)
             SelectionContainer {
                 Text(initLog, style = MaterialTheme.typography.bodySmall)
+            }
+        } else {
+            SelectionContainer {
+                Text(
+                    "(init.log empty/missing — core init never wrote it; " +
+                        "with libraryLoaded=false the .so itself never loaded)",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 val report = buildString {
                     append("Core error (vault status $status)\n")
-                    append(detail).append("\n")
-                    if (initLog.isNotEmpty()) append("--- init.log ---\n").append(initLog)
+                    append(detail).append('\n')
+                    append(deviceLine).append('\n')
+                    append("libraryLoaded: ${Core.libraryLoaded}\n")
+                    append("init called (inited flag): ${Core.initCalled}\n")
+                    append("vaultStatus read#1: $read1\n")
+                    append("vaultStatus read#2 (+500 ms): $read2\n")
+                    append("vaultStatus probe (read#3, now): $probeText\n")
+                    append("nativeLastError: ${lastErr ?: "(none pending)"}\n")
+                    if (initLog.isNotEmpty()) {
+                        append("--- init.log ---\n").append(initLog)
+                    } else {
+                        append("--- init.log --- (empty/missing)")
+                    }
                 }
                 val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                     as android.content.ClipboardManager
@@ -426,6 +518,24 @@ private fun VaultErrorScreen(status: Int, detail: String, onRetry: () -> Unit) {
             }) { Text("Salin detail") }
             OutlinedButton(onClick = onRetry) { Text("Coba lagi") }
         }
+    }
+}
+
+/** v0.10.5: shown until the startup guard reports core init success —
+ *  AppRoot must never read the runtime slot before that (an empty slot
+ *  IS the -1 the user reported). */
+@Composable
+private fun InitializingScreen() {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+    ) {
+        Text("Initializing…", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "menyiapkan core (db migrate + vault)…",
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 

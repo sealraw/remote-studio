@@ -66,13 +66,17 @@ object StartupGuard {
         install(context)
         failures = emptyList()
         for ((name, block) in steps) {
+            println("RS: step start: $name")
             try {
                 block()
             } catch (t: Throwable) {
+                println("RS: step FAIL: $name -> ${t.javaClass.name}: ${t.message}")
                 record(Step(name, t))
                 return false
             }
+            println("RS: step ok: $name")
         }
+        println("RS: all steps ok")
         return true
     }
 

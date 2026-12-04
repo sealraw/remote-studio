@@ -15,8 +15,8 @@ android {
         applicationId = "dev.remotestudio.app"
         minSdk = 26      // D-010
         targetSdk = 36   // D-010
-        versionCode = 5
-        versionName = "0.10.4" // runtime = process lifetime; honest vault error screen + copy
+        versionCode = 6
+        versionName = "0.10.5" // init gate + full vault diagnostics; nativeInit logs to init.log
     }
 
     signingConfigs {

@@ -28,6 +28,13 @@ object Core {
     var libraryLoaded: Boolean = false
         private set
 
+    /** v0.10.5: set by MainActivity AFTER StartupGuard reports core init
+     *  success. Compose gates every vaultStatus() read on it — reading the
+     *  runtime slot before init finished is the -1 race this release
+     *  diagnoses. */
+    @Volatile
+    var initCalled: Boolean = false
+
     /** null = success; non-null = error text ("core already initialized"
      *  is the retry-sentinel = success). Never throws. */
     private external fun nativeInit(dataDir: String): String?
@@ -153,7 +160,10 @@ object Core {
      *  "core init failed". "core already initialized" after recreate()
      *  (startup error-screen Retry) is success, not failure. */
     fun init(dataDir: String) {
-        when (val result = nativeInit(dataDir)) {
+        println("RS: Core.init start dir=$dataDir libraryLoaded=$libraryLoaded")
+        val result = nativeInit(dataDir)
+        println("RS: Core.init nativeInit returned=${result ?: "null (success)"}")
+        when (result) {
             null -> Unit
             "core already initialized" -> Unit
             else -> throw CoreException(result)
@@ -162,6 +172,11 @@ object Core {
 
     /** Last Rust-side error message (cleared by nativeInit and on read). */
     private external fun nativeLastError(): String?
+
+    /** v0.10.5 diagnostic accessor for the error screen. Contract: returns
+     *  (and clears) the last Rust-side throw message; null when none is
+     *  pending. */
+    fun lastError(): String? = nativeLastError()
 
     /** Profile summary row from profileList(). */
     data class Profile(
