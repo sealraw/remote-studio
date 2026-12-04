@@ -300,6 +300,7 @@ private fun AppRoot() {
 @Composable
 private fun AppRootContent() {
     var vaultStatus by remember { mutableStateOf(-1) }
+    var vaultError by remember { mutableStateOf<String?>(null) }
     var read1 by remember { mutableStateOf("pending") } // v0.10.5 diagnostics
     var read2 by remember { mutableStateOf("pending") }
     var retryTick by remember { mutableIntStateOf(0) } // bumped by the error screen's retry
