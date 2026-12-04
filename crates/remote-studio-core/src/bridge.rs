@@ -155,7 +155,7 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_nativeInit<'local>(
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "system" fn Java_dev_remotestudio_core_Core_jniCanary(
-    _env: &mut JNIEnv<'local>,
+    _env: &mut JNIEnv,
     _class: JClass,
 ) -> jni::sys::jint {
     eprintln!("RS-RUST: jniCanary called");
