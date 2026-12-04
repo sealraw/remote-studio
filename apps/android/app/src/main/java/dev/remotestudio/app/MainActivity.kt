@@ -448,6 +448,8 @@ private fun VaultErrorScreen(
         "(API ${android.os.Build.VERSION.SDK_INT}), abi " +
         "${android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "?"}, " +
         "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
+    // v0.10.5 canary: non-12345 = the JVM is NOT resolving into this .so.
+    val canary = runCatching { Core.jniCanary() }.getOrElse { -99999 }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -469,7 +471,7 @@ private fun VaultErrorScreen(
         SelectionContainer {
             Text(
                 buildString {
-                    append(deviceLine).append('\n')
+                    append(deviceLine).append('\n').append("canary jniCanary(): ").append(canary.toString()).append('\n')
                     append("libraryLoaded: ${Core.libraryLoaded}\n")
                     append("init called (inited flag): ${Core.initCalled}\n")
                     append("vaultStatus read#1: $read1\n")
@@ -500,7 +502,7 @@ private fun VaultErrorScreen(
                 val report = buildString {
                     append("Core error (vault status $status)\n")
                     append(detail).append('\n')
-                    append(deviceLine).append('\n')
+                    append(deviceLine).append('\n').append("canary jniCanary(): ").append(canary.toString()).append('\n')
                     append("libraryLoaded: ${Core.libraryLoaded}\n")
                     append("init called (inited flag): ${Core.initCalled}\n")
                     append("vaultStatus read#1: $read1\n")

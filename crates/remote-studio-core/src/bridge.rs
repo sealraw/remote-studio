@@ -150,6 +150,19 @@ pub extern "system" fn Java_dev_remotestudio_core_Core_nativeInit<'local>(
     }
 }
 
+/// v0.10.5 canary: proves THIS library's JNI is being called at all.
+/// Returns 12345 — a value no other path can produce.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_remotestudio_core_Core_jniCanary(
+    _env: &mut JNIEnv<'local>,
+    _class: JClass,
+) -> jni::sys::jint {
+    eprintln!("RS-RUST: jniCanary called");
+    crate::init_trace::note("[jni] jniCanary called");
+    12345
+}
+
 /// `coreVersion(): String`
 #[cfg(target_os = "android")]
 #[no_mangle]

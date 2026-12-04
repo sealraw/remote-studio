@@ -43,6 +43,9 @@ object Core {
     external fun settingsGet(id: String): String?
     external fun settingsSet(id: String, valueJson: String)
     external fun vaultStatus(): Int
+
+    /** v0.10.5 canary: proves this exact .so's JNI is reachable. */
+    external fun jniCanary(): Int
     external fun vaultUnlock(passphrase: String)
     external fun vaultCreate(passphrase: String)
     external fun eventPump(): String?
